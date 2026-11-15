@@ -19,3 +19,4 @@ Schedule::command('sitevaulta:prune-monitor-data')->dailyAt('03:15')->withoutOve
 Schedule::command('sitevaulta:reverify-domains')->everySixHours()->withoutOverlapping();
 Schedule::command('sitevaulta:send-monthly-uptime-reports')->monthlyOn(1, '06:00')->withoutOverlapping();
 Schedule::command('sitevaulta:check-probe-locations')->everyMinute()->withoutOverlapping();
+Schedule::command('sitevaulta:check-queue-health')->everyFiveMinutes()->withoutOverlapping();
