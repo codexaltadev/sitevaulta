@@ -8,8 +8,10 @@ use App\Filament\App\Widgets\RecentBackupStreamWidget;
 use App\Filament\App\Widgets\StorageSavingsRadarWidget;
 use App\Filament\App\Widgets\WorkspaceHealthPulseWidget;
 use App\Filament\App\Widgets\WorkspaceOverviewWidget;
+use App\Http\Middleware\RequireTwoFactorSignInWhenAsked;
 use App\Models\Workspace;
 use App\Services\Settings\SystemSettingsService;
+use Filament\Auth\MultiFactor\App\AppAuthentication;
 use Filament\Enums\ThemeMode;
 use Filament\Http\Middleware\Authenticate;
 use Filament\Http\Middleware\AuthenticateSession;
@@ -39,6 +41,10 @@ class AppPanelProvider extends PanelProvider
             ->login()
             ->registration()
             ->profile()
+            // Two-factor sign-in with an authenticator app (+ one-time recovery codes), set up from the profile page.
+            // "Required" only registers the set-up page; the middleware decides per user who must use it.
+            ->multiFactorAuthentication([AppAuthentication::make()->recoverable()], isRequired: true)
+            ->multiFactorAuthenticationRequiredMiddlewareName(RequireTwoFactorSignInWhenAsked::class)
             ->brandName(fn () => (string) SystemSettingsService::get('general', 'app_name', 'SiteVaulta'))
             ->brandLogo(fn () => SystemSettingsService::get('general', 'logo_light_url') ?: null)
             ->darkModeBrandLogo(fn () => SystemSettingsService::get('general', 'logo_dark_url') ?: null)

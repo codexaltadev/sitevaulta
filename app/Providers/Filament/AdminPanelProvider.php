@@ -2,8 +2,10 @@
 
 namespace App\Providers\Filament;
 
+use App\Http\Middleware\RequireTwoFactorSignInWhenAsked;
 use App\Services\Settings\SystemSettingsService;
 use BezhanSalleh\FilamentShield\FilamentShieldPlugin;
+use Filament\Auth\MultiFactor\App\AppAuthentication;
 use Filament\Enums\ThemeMode;
 use Filament\Http\Middleware\Authenticate;
 use Filament\Http\Middleware\AuthenticateSession;
@@ -31,6 +33,10 @@ class AdminPanelProvider extends PanelProvider
             ->id('admin')
             ->path('admin')
             ->login()
+            ->profile()
+            // Same two-factor sign-in as the app panel; required here too when the platform enforces it.
+            ->multiFactorAuthentication([AppAuthentication::make()->recoverable()], isRequired: true)
+            ->multiFactorAuthenticationRequiredMiddlewareName(RequireTwoFactorSignInWhenAsked::class)
             ->brandName(fn () => (SystemSettingsService::get('general', 'app_name', 'SiteVaulta').' Admin'))
             ->brandLogo(fn () => SystemSettingsService::get('general', 'logo_light_url') ?: null)
             ->darkModeBrandLogo(fn () => SystemSettingsService::get('general', 'logo_dark_url') ?: null)

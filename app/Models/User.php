@@ -2,7 +2,12 @@
 
 namespace App\Models;
 
+use App\Services\Settings\SystemSettingsService;
 use Database\Factories\UserFactory;
+use Filament\Auth\MultiFactor\App\Concerns\InteractsWithAppAuthentication;
+use Filament\Auth\MultiFactor\App\Concerns\InteractsWithAppAuthenticationRecovery;
+use Filament\Auth\MultiFactor\App\Contracts\HasAppAuthentication;
+use Filament\Auth\MultiFactor\App\Contracts\HasAppAuthenticationRecovery;
 use Filament\Models\Contracts\FilamentUser;
 use Filament\Models\Contracts\HasTenants;
 use Filament\Panel;
@@ -13,13 +18,14 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Spatie\Permission\Traits\HasRoles;
 
-class User extends Authenticatable implements FilamentUser, HasTenants
+class User extends Authenticatable implements FilamentUser, HasAppAuthentication, HasAppAuthenticationRecovery, HasTenants
 {
     /** @use HasFactory<UserFactory> */
-    use HasFactory, HasRoles, Notifiable;
+    use HasFactory, HasRoles, InteractsWithAppAuthentication, InteractsWithAppAuthenticationRecovery, Notifiable;
 
     protected $fillable = [
         'uuid',
@@ -27,8 +33,6 @@ class User extends Authenticatable implements FilamentUser, HasTenants
         'email',
         'password',
         'can_access_admin_panel',
-        'two_factor_secret',
-        'two_factor_confirmed_at',
         'locale',
         'timezone',
         'referral_code',
@@ -40,7 +44,6 @@ class User extends Authenticatable implements FilamentUser, HasTenants
     protected $hidden = [
         'password',
         'remember_token',
-        'two_factor_secret',
     ];
 
     protected function casts(): array
@@ -49,8 +52,6 @@ class User extends Authenticatable implements FilamentUser, HasTenants
             'email_verified_at' => 'datetime',
             'password' => 'hashed',
             'can_access_admin_panel' => 'boolean',
-            'two_factor_secret' => 'encrypted',
-            'two_factor_confirmed_at' => 'datetime',
             'is_suspended' => 'boolean',
             'last_login_at' => 'datetime',
         ];
@@ -76,6 +77,25 @@ class User extends Authenticatable implements FilamentUser, HasTenants
         }
 
         return true;
+    }
+
+    /**
+     * Two-factor sign-in is required when the platform enforces it, or when any workspace this user belongs to
+     * asks it of its members. Until they set it up, the panel sends them to the setup page.
+     */
+    public function isRequiredToUseTwoFactorSignIn(): bool
+    {
+        if ((bool) SystemSettingsService::get('security', 'enforce_2fa', false)) {
+            return true;
+        }
+
+        return DB::table('workspace_settings')
+            ->join('workspace_user', 'workspace_user.workspace_id', '=', 'workspace_settings.workspace_id')
+            ->where('workspace_user.user_id', $this->id)
+            ->where('workspace_settings.group', 'security')
+            ->where('workspace_settings.key', 'require_2fa')
+            ->whereIn('workspace_settings.value', ['1', 'true'])
+            ->exists();
     }
 
     public function workspaces(): BelongsToMany

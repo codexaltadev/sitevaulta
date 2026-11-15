@@ -6,7 +6,6 @@ use App\Enums\DownloadMode;
 use App\Models\Workspace;
 use App\Services\Security\AuditLogService;
 use App\Services\Security\WorkspacePermissions;
-use App\Services\Settings\SystemSettingsService;
 use App\Services\Settings\WorkspaceSettingsService;
 use Filament\Forms\Components\ColorPicker;
 use Filament\Forms\Components\Select;
@@ -19,7 +18,6 @@ use Filament\Schemas\Components\Tabs;
 use Filament\Schemas\Components\Tabs\Tab;
 use Filament\Schemas\Schema;
 use Illuminate\Database\Eloquent\Model;
-use Illuminate\Support\Str;
 
 class EditWorkspaceSettings extends EditTenantProfile
 {
@@ -41,14 +39,9 @@ class EditWorkspaceSettings extends EditTenantProfile
     {
         /** @var Workspace $workspace */
         $workspace = $this->tenant;
-        $user = auth()->user();
 
         $data['date_format'] = WorkspaceSettingsService::get($workspace, 'regional', 'date_format', 'd M Y, H:i');
-        $data['enable_2fa'] = (bool) (
-            ($user && ! empty($user->two_factor_secret))
-            || WorkspaceSettingsService::get($workspace, 'security', 'require_2fa', false)
-            || SystemSettingsService::get('security', 'enforce_2fa', false)
-        );
+        $data['require_2fa'] = (bool) WorkspaceSettingsService::get($workspace, 'security', 'require_2fa', false);
 
         $data['default_exclude_paths'] = WorkspaceSettingsService::get(
             $workspace,
@@ -132,9 +125,9 @@ class EditWorkspaceSettings extends EditTenantProfile
                                             ])
                                             ->required(),
 
-                                        Toggle::make('enable_2fa')
-                                            ->label('Enable Two-Factor Authentication (TOTP 2FA)')
-                                            ->helperText('Protects your account and workspace with an encrypted TOTP 2FA secret key.'),
+                                        Toggle::make('require_2fa')
+                                            ->label('Require two-factor sign-in for every member')
+                                            ->helperText('Members without an authenticator app set up are asked to set one up before they can continue. Set up your own from your profile (top-right menu).'),
                                     ]),
                             ]),
 
@@ -261,28 +254,10 @@ class EditWorkspaceSettings extends EditTenantProfile
             ],
         ]);
 
-        $enable2fa = (bool) ($data['enable_2fa'] ?? false)
-            || (bool) SystemSettingsService::get('security', 'enforce_2fa', false);
-
-        $user = auth()->user();
-        if ($user) {
-            if ($enable2fa && empty($user->two_factor_secret)) {
-                $user->update([
-                    'two_factor_secret' => Str::upper(Str::random(32)),
-                    'two_factor_confirmed_at' => now(),
-                ]);
-            } elseif (! $enable2fa && ! empty($user->two_factor_secret)) {
-                $user->update([
-                    'two_factor_secret' => null,
-                    'two_factor_confirmed_at' => null,
-                ]);
-            }
-        }
-
         WorkspaceSettingsService::set($record, 'regional', 'timezone', $data['timezone'], 'string');
         WorkspaceSettingsService::set($record, 'regional', 'currency', $data['billing_currency'], 'string');
         WorkspaceSettingsService::set($record, 'regional', 'date_format', $data['date_format'] ?? 'd M Y, H:i', 'string');
-        WorkspaceSettingsService::set($record, 'security', 'require_2fa', $enable2fa, 'boolean');
+        WorkspaceSettingsService::set($record, 'security', 'require_2fa', (bool) ($data['require_2fa'] ?? false), 'boolean');
         WorkspaceSettingsService::set($record, 'backup_defaults', 'default_exclude_paths', $data['default_exclude_paths'] ?? [], 'json');
         WorkspaceSettingsService::set($record, 'backup_defaults', 'default_retention_days', (int) ($data['default_retention_days'] ?? 14), 'integer');
         WorkspaceSettingsService::set($record, 'backup_defaults', 'default_enable_encryption', (bool) ($data['default_enable_encryption'] ?? false), 'boolean');

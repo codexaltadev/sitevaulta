@@ -150,8 +150,6 @@ class Step18RemainingSpecFeaturesTest extends TestCase
         $user = User::where('email', 'demo@sitevaulta.com')->firstOrFail();
         $workspace = Workspace::where('slug', 'demo-agency')->firstOrFail();
 
-        $this->assertNull($user->two_factor_secret);
-
         Auth::login($user);
         Filament::setCurrentPanel(Filament::getPanel('app'));
         Filament::setTenant($workspace);
@@ -164,7 +162,7 @@ class Step18RemainingSpecFeaturesTest extends TestCase
                 'billing_currency' => 'USD',
                 'timezone' => 'UTC',
                 'date_format' => 'Y-m-d H:i',
-                'enable_2fa' => true,
+                'require_2fa' => true,
                 'quiet_hours_enabled' => true,
                 'quiet_hours_start' => '00:00',
                 'quiet_hours_end' => '23:59',
@@ -180,8 +178,8 @@ class Step18RemainingSpecFeaturesTest extends TestCase
         $user->refresh();
         $workspace->refresh();
 
-        $this->assertNotEmpty($user->two_factor_secret);
-        $this->assertNotNull($user->two_factor_confirmed_at);
+        // Requiring two-factor sign-in never invents a secret: each member sets up their own authenticator app.
+        $this->assertNull($user->getAppAuthenticationSecret());
         $this->assertEquals('Y-m-d H:i', WorkspaceSettingsService::get($workspace, 'regional', 'date_format'));
         $this->assertTrue((bool) WorkspaceSettingsService::get($workspace, 'security', 'require_2fa'));
         $this->assertTrue((bool) WorkspaceSettingsService::get($workspace, 'notifications', 'quiet_hours_enabled'));
