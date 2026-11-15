@@ -581,29 +581,32 @@ class ServerConnectorManager
         $creds = $connection->file_credentials ?? [];
         $rootPath = rtrim((string) ($creds['root_path'] ?? '/var/www/html'), '/');
 
-        // If SFTP connection is live, walk SFTP tree and pull changed files
-        if ($connection->file_protocol === FileProtocol::SshSftp && ! empty($creds['host']) && empty($creds['simulation_mode'])) {
-            try {
-                $host = SsrfValidator::assertSafeHost((string) $creds['host']);
-                $port = (int) ($creds['port'] ?? 22);
-                $user = (string) ($creds['username'] ?? '');
-                $sftp = new SFTP($host, $port, 15);
-                self::authenticatePhpseclib($sftp, $user, $creds);
+        $isSimulation = ! empty($creds['simulation_mode']);
 
-                if ($sftp->is_dir($rootPath)) {
-                    return self::walkSftpDirectory(
-                        $sftp,
-                        $rootPath,
-                        '',
-                        $filesSubDir,
-                        $excludePaths,
-                        $previousManifest,
-                        $progress
-                    );
-                }
-            } catch (\Throwable) {
-                // Fall through to metadata snapshot
+        // SFTP: walk the tree and pull changed files. A failed login or a missing folder fails the run: a backup
+        // that "completes" without the site's files would only be discovered when someone needs to restore it.
+        if ($connection->file_protocol === FileProtocol::SshSftp && ! $isSimulation) {
+            $host = SsrfValidator::assertSafeHost((string) ($creds['host'] ?? ''));
+            $sftp = new SFTP($host, (int) ($creds['port'] ?? 22), 15);
+            self::authenticatePhpseclib($sftp, (string) ($creds['username'] ?? ''), $creds);
+
+            if (! $sftp->is_dir($rootPath)) {
+                throw new \RuntimeException("The website folder [{$rootPath}] was not found on the server over SFTP. Check the root path of the server connection.");
             }
+
+            return self::walkSftpDirectory(
+                $sftp,
+                $rootPath,
+                '',
+                $filesSubDir,
+                $excludePaths,
+                $previousManifest,
+                $progress
+            );
+        }
+
+        if (in_array($connection->file_protocol, [FileProtocol::FtpFtps, FileProtocol::VaultixAgent], true) && ! $isSimulation) {
+            throw new \RuntimeException("Backing up website files over {$connection->file_protocol->value} is not available yet. Use SSH/SFTP or the cPanel API for files, or choose a database-only backup.");
         }
 
         // cPanel UAPI: walk Fileman tree and download changed files.
@@ -823,6 +826,19 @@ class ServerConnectorManager
         }
 
         return false;
+    }
+
+    /**
+     * A signed-in SSH session to the connection's server (SSH/SFTP connections only).
+     */
+    public static function openSshSession(ServerConnection $connection, int $timeout = 15): SSH2
+    {
+        $creds = $connection->file_credentials ?? [];
+        $ssh = new SSH2(SsrfValidator::assertSafeHost((string) ($creds['host'] ?? '')), (int) ($creds['port'] ?? 22), $timeout);
+        $ssh->setTimeout($timeout);
+        self::authenticatePhpseclib($ssh, (string) ($creds['username'] ?? ''), $creds);
+
+        return $ssh;
     }
 
     protected static function authenticatePhpseclib(SSH2 $ssh, string $username, array $creds): void

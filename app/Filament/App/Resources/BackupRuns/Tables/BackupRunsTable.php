@@ -206,6 +206,7 @@ class BackupRunsTable
 
                         return new HtmlString(
                             "<div style='padding:18px;border-radius:10px;background:var(--sv-bg);color:var(--sv-text);border:1px solid var(--sv-border);line-height:1.75;font-size:13.5px;'>".
+                            self::serverProfileHtml($record).
                             "<h4 style='color:var(--sv-primary);font-size:15px;font-weight:800;margin-bottom:8px;'>1. Required Recovery Chain Order</h4>".
                             "<ul style='padding-left:18px;color:var(--sv-text-soft);margin-bottom:16px;'>{$stepsHtml}</ul>".
                             "<h4 style='color:var(--sv-primary);font-size:15px;font-weight:800;margin-bottom:8px;'>2. Verification &amp; Extraction Commands</h4>".
@@ -223,6 +224,54 @@ class BackupRunsTable
                     }),
             ]);
 
+    }
+
+    /**
+     * What the original server needs to look like, so a new server can be prepared before restoring there.
+     * Backups taken before server profiles existed show a one-line notice instead.
+     */
+    private static function serverProfileHtml(BackupRun $record): string
+    {
+        $profile = $record->server_profile;
+        $heading = "<h4 style='color:var(--sv-primary);font-size:15px;font-weight:800;margin-bottom:8px;'>Server this backup came from</h4>";
+
+        if (! is_array($profile)) {
+            return $heading."<p style='color:var(--sv-text-dim);margin-bottom:16px;'>Not recorded: this backup was taken before SiteVaulta started noting the server's setup.</p>";
+        }
+
+        $application = $profile['application'] ?? [];
+        $database = $profile['database'] ?? null;
+        $cronJobs = (array) ($profile['cron_jobs'] ?? []);
+        $documentRoots = collect((array) data_get($profile, 'cpanel.domains', []))
+            ->map(fn (array $domain): string => "{$domain['domain']} → {$domain['document_root']}")
+            ->implode(', ');
+
+        $rows = array_filter([
+            'Site' => trim(ucfirst((string) ($application['type'] ?? 'unknown')).' '.($application['version'] ?? '')),
+            'PHP' => data_get($profile, 'php.version'),
+            'PHP required by the site' => $application['php_requirement'] ?? null,
+            'Web server' => $profile['web_server'] ?? null,
+            'Operating system' => $profile['operating_system'] ?? null,
+            'Database' => $database ? trim(($database['version'] ?? '').' · '.($database['name'] ?? '').(isset($database['charset']) ? " · {$database['charset']}" : ''), ' ·') : null,
+            'Website folder' => $documentRoots ?: data_get($profile, 'connection.root_path'),
+            'cPanel account' => data_get($profile, 'cpanel.username'),
+            'Cron jobs' => $cronJobs === [] ? 'None' : count($cronJobs).' (listed below)',
+        ], fn (mixed $value): bool => filled($value));
+
+        $rowsHtml = collect($rows)
+            ->map(fn (string $value, string $label): string => '<li><strong>'.e($label).':</strong> '.e($value).'</li>')
+            ->implode('');
+        $cronHtml = collect($cronJobs)
+            ->map(fn (array $job): string => e($job['schedule'].'  '.$job['command']))
+            ->implode("\n");
+        $notesHtml = collect((array) ($profile['notes'] ?? []))
+            ->map(fn (string $note): string => '<li>'.e($note).'</li>')
+            ->implode('');
+
+        return $heading
+            ."<ul style='padding-left:18px;color:var(--sv-text-soft);margin-bottom:10px;'>{$rowsHtml}</ul>"
+            .($cronHtml !== '' ? "<pre style='background:var(--sv-surface);color:var(--sv-code);padding:10px;border-radius:8px;border:1px solid var(--sv-border);overflow-x:auto;font-size:12px;margin-bottom:10px;'>{$cronHtml}</pre>" : '')
+            .($notesHtml !== '' ? "<ul style='padding-left:18px;color:var(--sv-text-dim);margin-bottom:16px;'>{$notesHtml}</ul>" : "<div style='margin-bottom:16px;'></div>");
     }
 
     /**

@@ -251,6 +251,102 @@ class CPanelClient
             ->all();
     }
 
+    public function username(): string
+    {
+        return $this->username;
+    }
+
+    /**
+     * The account's main, addon and sub-domains with their document roots (UAPI DomainInfo::domains_data).
+     *
+     * @return list<array{domain: string, type: string, document_root: string}>
+     */
+    public function listDomains(): array
+    {
+        // format=list answers one flat list, each entry carrying its own type ("main_domain", "addon_domain"…).
+        return collect((array) $this->uapi('DomainInfo', 'domains_data', ['format' => 'list']))
+            ->filter(fn (mixed $entry): bool => is_array($entry) && filled($entry['domain'] ?? null))
+            ->map(fn (array $entry): array => [
+                'domain' => (string) $entry['domain'],
+                'type' => str_replace('_domain', '', (string) ($entry['type'] ?? 'main_domain')),
+                'document_root' => (string) ($entry['documentroot'] ?? ''),
+            ])
+            ->values()
+            ->all();
+    }
+
+    /**
+     * PHP version per website on the account (UAPI LangPHP::php_get_vhost_versions), e.g. "ea-php82".
+     *
+     * @return list<array{domain: string, php_version: string}>
+     */
+    public function listPhpVersions(): array
+    {
+        return collect((array) $this->uapi('LangPHP', 'php_get_vhost_versions'))
+            ->map(fn (array $vhost): array => [
+                'domain' => (string) ($vhost['vhost'] ?? ''),
+                'php_version' => (string) ($vhost['version'] ?? ''),
+            ])
+            ->filter(fn (array $vhost): bool => $vhost['domain'] !== '')
+            ->values()
+            ->all();
+    }
+
+    /**
+     * Database users and the databases each may use (UAPI Mysql::list_users). Never passwords.
+     *
+     * @return list<array{user: string, databases: list<string>}>
+     */
+    public function listDatabaseUsers(): array
+    {
+        return collect((array) $this->uapi('Mysql', 'list_users'))
+            ->map(fn (array $user): array => [
+                'user' => (string) ($user['user'] ?? ''),
+                'databases' => array_values(array_map('strval', (array) ($user['databases'] ?? []))),
+            ])
+            ->filter(fn (array $user): bool => $user['user'] !== '')
+            ->values()
+            ->all();
+    }
+
+    /**
+     * MySQL/MariaDB server version of the account (UAPI Mysql::get_server_information).
+     */
+    public function databaseServerVersion(): ?string
+    {
+        $data = (array) $this->uapi('Mysql', 'get_server_information');
+
+        return filled($data['version'] ?? null) ? (string) $data['version'] : null;
+    }
+
+    /**
+     * The account's cron jobs. cPanel has no UAPI call for cron, so this uses the API 2 Cron::listcron call.
+     *
+     * @return list<array{schedule: string, command: string}>
+     */
+    public function listCronJobs(): array
+    {
+        $response = $this->request()->get("{$this->baseUrl}/json-api/cpanel", [
+            'cpanel_jsonapi_user' => $this->username,
+            'cpanel_jsonapi_apiversion' => 2,
+            'cpanel_jsonapi_module' => 'Cron',
+            'cpanel_jsonapi_func' => 'listcron',
+        ]);
+
+        if (! $response->successful() || ! is_array($response->json())) {
+            throw new RuntimeException("cPanel Cron::listcron returned HTTP {$response->status()}.");
+        }
+
+        return collect((array) data_get($response->json(), 'cpanelresult.data', []))
+            ->filter(fn (mixed $job): bool => is_array($job) && filled($job['command'] ?? null))
+            ->map(fn (array $job): array => [
+                'schedule' => implode(' ', [$job['minute'] ?? '*', $job['hour'] ?? '*', $job['day'] ?? '*', $job['month'] ?? '*', $job['weekday'] ?? '*']),
+                'command' => (string) $job['command'],
+            ])
+            ->values()
+            ->all();
+    }
+
     /**
      * Download a full SQL dump of a cPanel-managed MySQL database (the same
      * endpoint used by cPanel » Backup » "Download a MySQL Database Backup").

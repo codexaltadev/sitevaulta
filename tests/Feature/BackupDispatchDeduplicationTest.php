@@ -2,6 +2,8 @@
 
 namespace Tests\Feature;
 
+use App\Console\Commands\DispatchScheduledBackupsCommand;
+use App\Enums\BackupRunStatus;
 use App\Enums\BillingCycle;
 use App\Enums\PaymentGateway;
 use App\Enums\SubscriptionStatus;
@@ -9,6 +11,7 @@ use App\Filament\App\Resources\BackupPolicies\Pages\ListBackupPolicies;
 use App\Jobs\Backup\ExecuteBackupRunJob;
 use App\Jobs\Backup\PruneExpiredBackupsJob;
 use App\Models\BackupPolicy;
+use App\Models\BackupRun;
 use App\Models\Plan;
 use App\Models\Subscription;
 use App\Models\User;
@@ -64,6 +67,27 @@ class BackupDispatchDeduplicationTest extends TestCase
 
         Queue::assertPushedTimes(ExecuteBackupRunJob::class, 2);
         Queue::assertPushedTimes(PruneExpiredBackupsJob::class, 1);
+    }
+
+    public function test_the_scheduler_closes_runs_a_stopped_worker_left_in_progress_but_not_running_ones(): void
+    {
+        $policy = BackupPolicy::factory()->create(['next_run_at' => now()->addDay()]);
+        $abandonedRun = BackupRun::factory()->create([
+            'backup_policy_id' => $policy->id,
+            'status' => BackupRunStatus::Extracting,
+            'started_at' => now()->subSeconds(DispatchScheduledBackupsCommand::ABANDONED_AFTER_SECONDS + 60),
+        ]);
+        $runningRun = BackupRun::factory()->create([
+            'backup_policy_id' => $policy->id,
+            'status' => BackupRunStatus::Uploading,
+            'started_at' => now()->subHour(),
+        ]);
+
+        $this->artisan('sitevaulta:dispatch-scheduled-backups')->assertSuccessful();
+
+        $this->assertSame(BackupRunStatus::Failed, $abandonedRun->fresh()->status);
+        $this->assertSame('WORKER_STOPPED', $abandonedRun->fresh()->error_code);
+        $this->assertSame(BackupRunStatus::Uploading, $runningRun->fresh()->status);
     }
 
     public function test_run_now_warns_and_does_not_queue_when_a_backup_of_the_policy_is_already_queued(): void

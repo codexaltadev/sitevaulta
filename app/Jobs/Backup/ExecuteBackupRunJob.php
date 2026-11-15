@@ -10,6 +10,7 @@ use App\Models\BackupPolicy;
 use App\Models\BackupRun;
 use App\Services\Backup\ArchivePackagerService;
 use App\Services\Backup\BackupProgressReporter;
+use App\Services\Backup\ServerProfileCollector;
 use App\Services\Billing\EntitlementService;
 use App\Services\Connectors\ServerConnectorManager;
 use App\Services\Notifications\WorkspaceAlertDispatcher;
@@ -134,11 +135,21 @@ class ExecuteBackupRunJob implements ShouldBeUnique, ShouldQueue
                 progress: $progress
             );
 
+            // 4b. Record what the server looked like, inside the archive too: after a server is lost, this is how a
+            //     new one is prepared for the restore.
+            $serverProfile = app(ServerProfileCollector::class)->collect(
+                $policy->serverConnection,
+                $extraction->fileIndexManifest,
+                $stagingDir.'/website-files',
+            );
+            file_put_contents($stagingDir.'/server-profile.json', json_encode($serverProfile, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
+
             // 5. Package, Compress, Encrypt (AES-256-GCM) & Compute SHA-256 Checksum
             $progress->enterStage(BackupRunStatus::Packaging, attributes: [
                 'source_files_count' => $extraction->sourceFilesCount,
                 'changed_files_count' => $extraction->changedFilesCount,
                 'raw_source_size_bytes' => $extraction->rawSourceSizeBytes,
+                'server_profile' => $serverProfile,
             ]);
 
             $timestampSlug = now()->utc()->format('Y-m-d_His');

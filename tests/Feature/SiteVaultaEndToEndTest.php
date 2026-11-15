@@ -200,6 +200,7 @@ class SiteVaultaEndToEndTest extends TestCase
         $this->assertSame('full', $firstRun->backup_type);
         $this->assertSame(1, $firstRun->artifacts()->count());
         $this->assertNotEmpty($firstRun->artifacts()->first()->sha256_checksum);
+        $this->assertSame(1, $firstRun->server_profile['schema'] ?? null);
 
         // Run #2 -> Must be an INCREMENTAL backup attached to the same chain
         ExecuteBackupRunJob::dispatchSync($policy->id, 'scheduled');
