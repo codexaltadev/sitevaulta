@@ -7,6 +7,8 @@ use App\Enums\BackupScope;
 use App\Enums\BackupStrategy;
 use App\Enums\BillingCycle;
 use App\Enums\DownloadMode;
+use App\Enums\PaymentGateway;
+use App\Enums\PaymentStatus;
 use App\Enums\ScheduleFrequency;
 use App\Enums\SubscriptionStatus;
 use App\Jobs\Backup\ExecuteBackupRunJob;
@@ -19,12 +21,15 @@ use App\Models\StorageConnection;
 use App\Models\User;
 use App\Models\Website;
 use App\Models\Workspace;
+use App\Services\Backup\ArchivePackagerService;
+use App\Services\Billing\MultiGatewayBillingService;
 use App\Services\Forecast\StorageForecastService;
 use App\Services\Restore\DownloadTokenService;
 use App\Services\Restore\RestoreGuideGenerator;
 use App\Services\Security\SsrfValidator;
 use App\Services\Settings\SystemSettingsService;
 use App\Services\Settings\WorkspaceSettingsService;
+use App\Services\Storage\StorageAdapterManager;
 use Filament\Facades\Filament;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use InvalidArgumentException;
@@ -204,9 +209,10 @@ class SiteVaultaEndToEndTest extends TestCase
         $this->assertSame('incremental', $secondRun->backup_type);
         $this->assertSame($firstRun->backup_chain_id, $secondRun->backup_chain_id);
 
-        // Verify ephemeral /tmp/sitevaulta/run-* directories were wiped
-        $leftoverDirs = glob(sys_get_temp_dir() . '/sitevaulta/run-*') ?: [];
-        $this->assertCount(0, $leftoverDirs);
+        // Only this test's own staging directories: a real backup running on the machine has its own.
+        foreach ([$firstRun, $secondRun] as $run) {
+            $this->assertDirectoryDoesNotExist(sys_get_temp_dir().'/sitevaulta/run-'.$run->uuid);
+        }
     }
 
     public function test_one_time_atomic_download_token_and_restore_guide_generation(): void
@@ -257,14 +263,14 @@ class SiteVaultaEndToEndTest extends TestCase
         $this->assertStringContainsString($artifact->sha256_checksum, $guide['commands']['linux_verify_checksum']);
 
         // Test encryption packaging and sitevaulta:decrypt-archive command
-        $tmpDir = sys_get_temp_dir() . '/test_enc_' . uniqid();
+        $tmpDir = sys_get_temp_dir().'/test_enc_'.uniqid();
         mkdir($tmpDir, 0777, true);
-        file_put_contents($tmpDir . '/secret.txt', 'Secret content for encryption test');
-        $encPack = \App\Services\Backup\ArchivePackagerService::packageAndEncrypt($tmpDir, 'test_enc_archive', true, 'SecretPass123!');
+        file_put_contents($tmpDir.'/secret.txt', 'Secret content for encryption test');
+        $encPack = ArchivePackagerService::packageAndEncrypt($tmpDir, 'test_enc_archive', true, 'SecretPass123!');
         $this->assertTrue($encPack['is_encrypted']);
         $this->assertFileExists($encPack['local_path']);
 
-        $decryptedZip = sys_get_temp_dir() . '/test_enc_archive_decrypted.zip';
+        $decryptedZip = sys_get_temp_dir().'/test_enc_archive_decrypted.zip';
         $this->artisan('sitevaulta:decrypt-archive', [
             'file' => $encPack['local_path'],
             '--passphrase' => 'SecretPass123!',
@@ -392,12 +398,12 @@ class SiteVaultaEndToEndTest extends TestCase
             'workspace_id' => $workspace->id,
             'subscription_id' => $sub->id,
             'invoice_number' => 'INV-SANDBOX-001',
-            'gateway' => \App\Enums\PaymentGateway::SslCommerz,
+            'gateway' => PaymentGateway::SslCommerz,
             'gateway_transaction_id' => 'SSLC-SANDBOX-001',
             'idempotency_key' => 'checkout_session_SSLC-SANDBOX-001',
             'currency' => 'BDT',
             'amount' => 3490.00,
-            'status' => \App\Enums\PaymentStatus::Pending,
+            'status' => PaymentStatus::Pending,
             'gateway_payload' => [
                 'plan_id' => Plan::where('code', 'agency')->firstOrFail()->id,
                 'plan_code' => 'agency',
@@ -413,7 +419,7 @@ class SiteVaultaEndToEndTest extends TestCase
             'payment_method' => 'bkash_sandbox',
         ])->assertRedirect("/app/{$workspace->slug}/billing?payment_status=success&invoice=INV-SANDBOX-001");
 
-        $this->assertSame(\App\Enums\PaymentStatus::Succeeded, $sandboxPayment->fresh()->status);
+        $this->assertSame(PaymentStatus::Succeeded, $sandboxPayment->fresh()->status);
 
         $customer = User::where('email', 'demo@sitevaulta.com')->firstOrFail();
         $this->actingAs($customer)
@@ -430,14 +436,14 @@ class SiteVaultaEndToEndTest extends TestCase
     public function test_storage_provider_credentials_and_google_oauth_callback(): void
     {
         // 1. Google Drive missing vs valid credentials check
-        $missingGoogle = \App\Services\Storage\StorageAdapterManager::testCredentials('google_drive', [
+        $missingGoogle = StorageAdapterManager::testCredentials('google_drive', [
             'client_id' => '',
             'client_secret' => '',
             'refresh_token' => '',
         ]);
         $this->assertFalse($missingGoogle['ok']);
 
-        $validGoogle = \App\Services\Storage\StorageAdapterManager::testCredentials('google_drive', [
+        $validGoogle = StorageAdapterManager::testCredentials('google_drive', [
             'client_id' => '123456-test.apps.googleusercontent.com',
             'client_secret' => 'GOCSPX-testsecret123456',
             'refresh_token' => '1//04sv_test_generated_refresh_token_1234567890',
@@ -446,7 +452,7 @@ class SiteVaultaEndToEndTest extends TestCase
         $this->assertTrue($validGoogle['ok']);
 
         // 2. AWS S3 missing vs valid credentials check
-        $missingS3 = \App\Services\Storage\StorageAdapterManager::testCredentials('s3', [
+        $missingS3 = StorageAdapterManager::testCredentials('s3', [
             'access_key_id' => 'AKIA123',
             'secret_access_key' => '',
             'bucket' => 'my-bucket',
@@ -454,7 +460,7 @@ class SiteVaultaEndToEndTest extends TestCase
         ]);
         $this->assertFalse($missingS3['ok']);
 
-        $validS3 = \App\Services\Storage\StorageAdapterManager::testCredentials('s3', [
+        $validS3 = StorageAdapterManager::testCredentials('s3', [
             'access_key_id' => 'AKIAIOSFODNN7EXAMPLE',
             'secret_access_key' => 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
             'bucket' => 'my-s3-backup-bucket',
@@ -463,7 +469,7 @@ class SiteVaultaEndToEndTest extends TestCase
         $this->assertTrue($validS3['ok']);
 
         // 3. Cloudflare R2 missing vs valid credentials check
-        $missingR2 = \App\Services\Storage\StorageAdapterManager::testCredentials('cloudflare_r2', [
+        $missingR2 = StorageAdapterManager::testCredentials('cloudflare_r2', [
             'access_key_id' => 'r2key',
             'secret_access_key' => 'r2secret',
             'endpoint' => '',
@@ -471,7 +477,7 @@ class SiteVaultaEndToEndTest extends TestCase
         ]);
         $this->assertFalse($missingR2['ok']);
 
-        $validR2 = \App\Services\Storage\StorageAdapterManager::testCredentials('cloudflare_r2', [
+        $validR2 = StorageAdapterManager::testCredentials('cloudflare_r2', [
             'access_key_id' => 'r2_access_key_123',
             'secret_access_key' => 'r2_secret_key_456',
             'endpoint' => 'https://8f9a2b3c4d5e.r2.cloudflarestorage.com',
@@ -480,7 +486,7 @@ class SiteVaultaEndToEndTest extends TestCase
         $this->assertTrue($validR2['ok']);
 
         // 4. VPS / SFTP missing vs valid credentials check
-        $missingVps = \App\Services\Storage\StorageAdapterManager::testCredentials('sftp', [
+        $missingVps = StorageAdapterManager::testCredentials('sftp', [
             'host' => '198.51.100.40',
             'port' => 22,
             'username' => '',
@@ -488,7 +494,7 @@ class SiteVaultaEndToEndTest extends TestCase
         ]);
         $this->assertFalse($missingVps['ok']);
 
-        $validVps = \App\Services\Storage\StorageAdapterManager::testCredentials('sftp', [
+        $validVps = StorageAdapterManager::testCredentials('sftp', [
             'host' => '198.51.100.40',
             'port' => 22,
             'username' => 'backupvault',
@@ -513,7 +519,7 @@ class SiteVaultaEndToEndTest extends TestCase
             'yearly_discount_percent' => 25.00, // 25% OFF on Yearly (12,000 -> 9,000 BDT)
         ]);
 
-        $yearlyPricing = \App\Services\Billing\MultiGatewayBillingService::calculateCheckoutPricing(
+        $yearlyPricing = MultiGatewayBillingService::calculateCheckoutPricing(
             $proPlan->fresh(),
             BillingCycle::Yearly,
             'BDT'
