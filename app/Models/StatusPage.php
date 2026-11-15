@@ -30,6 +30,7 @@ class StatusPage extends Model
         'show_incident_history',
         'custom_domain',
         'allow_subscriptions',
+        'include_new_monitors',
     ];
 
     protected $hidden = [
@@ -44,6 +45,7 @@ class StatusPage extends Model
             'show_uptime_bars' => 'boolean',
             'show_incident_history' => 'boolean',
             'allow_subscriptions' => 'boolean',
+            'include_new_monitors' => 'boolean',
         ];
     }
 

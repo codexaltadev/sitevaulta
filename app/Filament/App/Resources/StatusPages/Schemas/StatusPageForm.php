@@ -66,6 +66,12 @@ class StatusPageForm
                             ->required()
                             ->rules(fn (): array => [new BelongsToWorkspaceMonitors(self::currentWorkspace())])
                             ->columnSpanFull(),
+
+                        Toggle::make('include_new_monitors')
+                            ->label('Add new monitors automatically')
+                            ->helperText('Every monitor you create from now on is added to this page. You can still remove it here.')
+                            ->default(false)
+                            ->columnSpanFull(),
                     ]),
 
                 Section::make('Access & display')

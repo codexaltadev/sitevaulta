@@ -171,6 +171,22 @@ class Monitor extends Model
                 );
             }
         });
+
+        // A new main monitor joins the workspace's status pages that ask for it; sub-checks (SSL, DNS…) never do.
+        static::created(function (self $monitor): void {
+            if ($monitor->parent_id !== null) {
+                return;
+            }
+
+            $statusPageIds = StatusPage::query()
+                ->where('workspace_id', $monitor->workspace_id)
+                ->where('include_new_monitors', true)
+                ->pluck('id');
+
+            if ($statusPageIds->isNotEmpty()) {
+                $monitor->statusPages()->syncWithoutDetaching($statusPageIds);
+            }
+        });
     }
 
     /**
