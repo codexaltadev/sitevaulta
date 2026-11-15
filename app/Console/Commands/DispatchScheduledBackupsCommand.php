@@ -49,15 +49,22 @@ class DispatchScheduledBackupsCommand extends Command
                 continue;
             }
 
+            // Move the schedule forward when dispatching, not only when a run succeeds. Otherwise a
+            // failing policy stays due and is dispatched again (and emails a failure) every minute.
+            $policy->update(['next_run_at' => $now->copy()->addMinutes($policy->interval_minutes ?: 1440)]);
+
             if ($this->option('sync')) {
                 ExecuteBackupRunJob::dispatchSync($policy->id, 'scheduled');
-                PruneExpiredBackupsJob::dispatchSync();
             } else {
                 ExecuteBackupRunJob::dispatch($policy->id, 'scheduled');
-                PruneExpiredBackupsJob::dispatch();
             }
 
             $dispatchedCount++;
+        }
+
+        // One pruning pass per scheduler tick is enough; it covers every policy.
+        if ($dispatchedCount > 0) {
+            $this->option('sync') ? PruneExpiredBackupsJob::dispatchSync() : PruneExpiredBackupsJob::dispatch();
         }
 
         $this->info("Expired trials enforced: {$expiredTrials->count()} | Dispatched backup policies: {$dispatchedCount}");

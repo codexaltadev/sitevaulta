@@ -2,6 +2,10 @@
 
 namespace Tests\Feature;
 
+use App\Enums\BackupRunStatus;
+use App\Enums\BackupScope;
+use App\Models\BackupPolicy;
+use App\Models\BackupRun;
 use App\Models\User;
 use App\Models\Workspace;
 use Database\Seeders\DemoWorkspaceSeeder;
@@ -22,7 +26,7 @@ class AppDashboardWidgetsTest extends TestCase
         app(DemoWorkspaceSeeder::class)->seedDemoForWorkspace($workspace);
 
         $response = $this->actingAs($user)
-            ->get('/app/' . $workspace->slug);
+            ->get('/app/'.$workspace->slug);
 
         file_put_contents('/tmp/dashboard_output.html', $response->getContent());
         echo "DASHBOARD HTML SAVED TO /tmp/dashboard_output.html\n";
@@ -48,7 +52,7 @@ class AppDashboardWidgetsTest extends TestCase
         $freshWorkspace->members()->attach($freshUser->id, ['role' => 'owner']);
 
         $response = $this->actingAs($freshUser)
-            ->get('/app/' . $freshWorkspace->slug);
+            ->get('/app/'.$freshWorkspace->slug);
 
         $response->assertStatus(200)
             ->assertSee('Welcome to SiteVaulta Mission Control')
@@ -64,26 +68,28 @@ class AppDashboardWidgetsTest extends TestCase
         $workspace = Workspace::where('slug', 'demo-agency')->first();
         app(DemoWorkspaceSeeder::class)->seedDemoForWorkspace($workspace);
 
-        $policy = \App\Models\BackupPolicy::where('workspace_id', $workspace->id)->first();
+        $policy = BackupPolicy::where('workspace_id', $workspace->id)->first();
         $website = $policy->website;
 
-        // Create an active backup run in Extracting stage (40%)
-        $run = \App\Models\BackupRun::create([
+        // Create an active backup run halfway through Extracting: 5% + half of the 5–75% slice = 40%
+        $run = BackupRun::create([
             'workspace_id' => $workspace->id,
             'website_id' => $website->id,
             'backup_policy_id' => $policy->id,
             'trigger_type' => 'manual',
             'backup_type' => 'full',
-            'scope' => \App\Enums\BackupScope::FullStack,
-            'status' => \App\Enums\BackupRunStatus::Extracting,
+            'scope' => BackupScope::FullStack,
+            'status' => BackupRunStatus::Extracting,
             'started_at' => now()->utc()->subMinutes(2),
+            'progress_done' => 50,
+            'progress_total' => 100,
         ]);
 
         $this->assertEquals(40, $run->progressPercent());
         $this->assertStringContainsString('Extracting', $run->stageDescription());
 
         $response = $this->actingAs($user)
-            ->get('/app/' . $workspace->slug);
+            ->get('/app/'.$workspace->slug);
 
         $response->assertStatus(200)
             ->assertSee('Live Server Queue Processing')

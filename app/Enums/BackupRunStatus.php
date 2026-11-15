@@ -52,17 +52,41 @@ enum BackupRunStatus: string
         ], true);
     }
 
+    /**
+     * The statuses of a run that has not finished yet.
+     *
+     * @return list<self>
+     */
+    public static function inProgressCases(): array
+    {
+        return array_values(array_filter(self::cases(), fn (self $status): bool => $status->isInProgress()));
+    }
+
+    /**
+     * Where this stage starts on the overall progress bar.
+     */
     public function progressPercent(): int
     {
+        return $this->progressRange()[0];
+    }
+
+    /**
+     * The slice of the overall progress bar this stage covers. Extracting gets the biggest slice
+     * because downloading the files and the database is usually the longest part of a run.
+     *
+     * @return array{0: int, 1: int}
+     */
+    public function progressRange(): array
+    {
         return match ($this) {
-            self::Queued => 5,
-            self::Connecting => 15,
-            self::Extracting => 40,
-            self::Packaging => 65,
-            self::Uploading => 85,
-            self::Verifying => 95,
-            self::Completed => 100,
-            default => 0,
+            self::Queued => [0, 2],
+            self::Connecting => [2, 5],
+            self::Extracting => [5, 75],
+            self::Packaging => [75, 85],
+            self::Uploading => [85, 97],
+            self::Verifying => [97, 99],
+            self::Completed => [100, 100],
+            default => [0, 0],
         };
     }
 
@@ -88,4 +112,3 @@ enum BackupRunStatus: string
             ->all();
     }
 }
-

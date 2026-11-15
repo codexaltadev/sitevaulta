@@ -9,6 +9,7 @@ use App\Models\BackupChain;
 use App\Models\BackupPolicy;
 use App\Models\BackupRun;
 use App\Services\Backup\ArchivePackagerService;
+use App\Services\Backup\BackupProgressReporter;
 use App\Services\Billing\EntitlementService;
 use App\Services\Connectors\ServerConnectorManager;
 use App\Services\Notifications\WorkspaceAlertDispatcher;
@@ -16,13 +17,18 @@ use App\Services\Security\AuditLogService;
 use App\Services\Settings\SystemSettingsService;
 use App\Services\Storage\StorageAdapterManager;
 use Illuminate\Bus\Queueable;
+use Illuminate\Contracts\Queue\ShouldBeUnique;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Facades\Cache;
 
-class ExecuteBackupRunJob implements ShouldQueue
+/**
+ * Unique per policy: while one backup of a policy is queued or running, dispatching another one
+ * for the same policy is dropped, so duplicates can't pile up in the queue behind a long run.
+ */
+class ExecuteBackupRunJob implements ShouldBeUnique, ShouldQueue
 {
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
 
@@ -45,6 +51,20 @@ class ExecuteBackupRunJob implements ShouldQueue
         $this->backoff = (int) SystemSettingsService::get('backup_engine', 'retry_backoff_seconds', 60);
     }
 
+    public function uniqueId(): string
+    {
+        return (string) $this->backupPolicyId;
+    }
+
+    /**
+     * How long the uniqueness lock lives if the job is lost without ever finishing (e.g. the queue
+     * was flushed): long enough to cover a queue wait plus a full run, short enough to recover.
+     */
+    public function uniqueFor(): int
+    {
+        return $this->timeout + 3600;
+    }
+
     public function handle(): ?BackupRun
     {
         $policy = BackupPolicy::with(['workspace', 'website', 'serverConnection', 'storageConnection'])
@@ -54,13 +74,17 @@ class ExecuteBackupRunJob implements ShouldQueue
             return null;
         }
 
+        // A worker has it now, so it is no longer waiting in the queue (even if it stops below).
+        BackupPolicy::query()->whereKey($policy->id)->update(['queued_at' => null]);
+
         // 1. Pre-Execution Entitlement Check (Blocks expired trial/subscription at worker level)
         if (! EntitlementService::canExecutePolicy($policy)) {
             return null;
         }
 
         // Concurrency Lock to prevent overlapping runs for the same policy
-        $lock = Cache::lock("sitevaulta:policy-lock:{$policy->id}", 3600);
+        // Held longer than the job may run, so a slow backup can't lose its lock half-way through.
+        $lock = Cache::lock("sitevaulta:policy-lock:{$policy->id}", $this->timeout + 300);
         if (! $lock->get()) {
             return null;
         }
@@ -88,14 +112,17 @@ class ExecuteBackupRunJob implements ShouldQueue
                 'scope' => $policy->scope,
                 'status' => BackupRunStatus::Connecting,
                 'started_at' => now()->utc(),
+                'stage_started_at' => now()->utc(),
                 'retention_expires_at' => now()->utc()->addDays($policy->retention_days),
             ]);
+
+            $progress = new BackupProgressReporter($run);
 
             // 3. Create Ephemeral Staging Directory (/tmp/sitevaulta/run-{uuid})
             $stagingDir = ArchivePackagerService::createEphemeralStagingDir($run->uuid);
 
             // 4. Extract Files & Database from Customer Server
-            $run->update(['status' => BackupRunStatus::Extracting]);
+            $progress->enterStage(BackupRunStatus::Extracting, expectedItems: $this->previousSourceFilesCount($policy, $run));
 
             $extraction = ServerConnectorManager::extractWorkoutToStaging(
                 connection: $policy->serverConnection,
@@ -103,12 +130,12 @@ class ExecuteBackupRunJob implements ShouldQueue
                 includeFiles: $policy->scope->includesFiles(),
                 includeDatabase: $policy->scope->includesDatabase(),
                 excludePaths: $policy->exclude_paths ?? [],
-                previousManifest: $backupType === 'incremental' ? $previousManifest : null
+                previousManifest: $backupType === 'incremental' ? $previousManifest : null,
+                progress: $progress
             );
 
             // 5. Package, Compress, Encrypt (AES-256-GCM) & Compute SHA-256 Checksum
-            $run->update([
-                'status' => BackupRunStatus::Packaging,
+            $progress->enterStage(BackupRunStatus::Packaging, attributes: [
                 'source_files_count' => $extraction->sourceFilesCount,
                 'changed_files_count' => $extraction->changedFilesCount,
                 'raw_source_size_bytes' => $extraction->rawSourceSizeBytes,
@@ -133,8 +160,7 @@ class ExecuteBackupRunJob implements ShouldQueue
             );
 
             // 6. Stream Upload to Customer-Owned Storage (BYOS)
-            $run->update([
-                'status' => BackupRunStatus::Uploading,
+            $progress->enterStage(BackupRunStatus::Uploading, expectedItems: $package['size_bytes'], attributes: [
                 'archive_size_bytes' => $package['size_bytes'],
             ]);
 
@@ -150,11 +176,12 @@ class ExecuteBackupRunJob implements ShouldQueue
             StorageAdapterManager::uploadArtifactFile(
                 storage: $policy->storageConnection,
                 localFilePath: $package['local_path'],
-                remoteObjectPath: $remotePath
+                remoteObjectPath: $remotePath,
+                onBytesUploaded: fn (int $bytesUploaded) => $progress->reportDone($bytesUploaded)
             );
 
             // 7. Remote Object Existence & Size Integrity Verification
-            $run->update(['status' => BackupRunStatus::Verifying]);
+            $progress->enterStage(BackupRunStatus::Verifying);
 
             $verified = StorageAdapterManager::verifyRemoteArtifact(
                 storage: $policy->storageConnection,
@@ -271,6 +298,22 @@ class ExecuteBackupRunJob implements ShouldQueue
             }
             $lock->release();
         }
+    }
+
+    /**
+     * How many files the last successful run of this policy walked: the best guess of how many
+     * this run will walk. Incremental runs walk every file too, they just download fewer.
+     */
+    protected function previousSourceFilesCount(BackupPolicy $policy, BackupRun $currentRun): ?int
+    {
+        $count = BackupRun::query()
+            ->where('backup_policy_id', $policy->id)
+            ->where('status', BackupRunStatus::Completed)
+            ->whereKeyNot($currentRun->id)
+            ->latest('id')
+            ->value('source_files_count');
+
+        return $count !== null ? (int) $count : null;
     }
 
     protected function resolveChainStrategy(BackupPolicy $policy): array

@@ -8,9 +8,14 @@ use App\Models\StorageConnection;
 use App\Services\Security\SsrfValidator;
 use App\Services\Settings\SystemSettingsService;
 use Aws\S3\S3Client;
+use Closure;
 use Google\Client as GoogleClient;
+use Google\Http\MediaFileUpload;
 use Google\Service\Drive as GoogleDriveService;
+use Google\Service\Drive\DriveFile;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Facades\URL;
 use phpseclib3\Net\SFTP;
 
 class StorageAdapterManager
@@ -18,7 +23,7 @@ class StorageAdapterManager
     /**
      * Test connection directly from form inputs (before or after saving StorageConnection).
      */
-    public static function testCredentials(string | StorageDriver $driver, array $credentials, ?string $rootPrefix = null): array
+    public static function testCredentials(string|StorageDriver $driver, array $credentials, ?string $rootPrefix = null): array
     {
         $driverValue = $driver instanceof StorageDriver ? $driver->value : (string) $driver;
         $simulationMode = (bool) SystemSettingsService::get('backup_engine', 'simulation_mode', true);
@@ -103,7 +108,7 @@ class StorageAdapterManager
         }
 
         try {
-            $client = new GoogleClient();
+            $client = new GoogleClient;
             if ($serviceAccountJson !== '') {
                 $decoded = json_decode($serviceAccountJson, true);
                 if (! is_array($decoded)) {
@@ -125,7 +130,7 @@ class StorageAdapterManager
 
                     return [
                         'ok' => false,
-                        'message' => 'Google OAuth error: ' . ($tokenData['error_description'] ?? $tokenData['error']),
+                        'message' => 'Google OAuth error: '.($tokenData['error_description'] ?? $tokenData['error']),
                     ];
                 }
             }
@@ -153,7 +158,7 @@ class StorageAdapterManager
                 ];
             }
 
-            return ['ok' => false, 'message' => 'Google Drive connection failed: ' . $e->getMessage()];
+            return ['ok' => false, 'message' => 'Google Drive connection failed: '.$e->getMessage()];
         }
     }
 
@@ -192,8 +197,8 @@ class StorageAdapterManager
                 ],
             ]);
 
-            $testKey = rtrim($rootPrefix ?: 'sitevaulta-backups', '/') . '/.sitevaulta-write-test-' . uniqid() . '.txt';
-            $payload = 'SiteVaulta AWS S3 Connectivity Verification - ' . now()->utc()->toIso8601String();
+            $testKey = rtrim($rootPrefix ?: 'sitevaulta-backups', '/').'/.sitevaulta-write-test-'.uniqid().'.txt';
+            $payload = 'SiteVaulta AWS S3 Connectivity Verification - '.now()->utc()->toIso8601String();
 
             $client->putObject(['Bucket' => $bucket, 'Key' => $testKey, 'Body' => $payload]);
             $head = $client->headObject(['Bucket' => $bucket, 'Key' => $testKey]);
@@ -213,7 +218,7 @@ class StorageAdapterManager
                 ];
             }
 
-            return ['ok' => false, 'message' => 'AWS S3 connection failed: ' . $e->getMessage()];
+            return ['ok' => false, 'message' => 'AWS S3 connection failed: '.$e->getMessage()];
         }
     }
 
@@ -266,8 +271,8 @@ class StorageAdapterManager
                 ],
             ]);
 
-            $testKey = rtrim($rootPrefix ?: 'sitevaulta-backups', '/') . '/.sitevaulta-write-test-' . uniqid() . '.txt';
-            $payload = 'SiteVaulta Cloudflare R2 Connectivity Verification - ' . now()->utc()->toIso8601String();
+            $testKey = rtrim($rootPrefix ?: 'sitevaulta-backups', '/').'/.sitevaulta-write-test-'.uniqid().'.txt';
+            $payload = 'SiteVaulta Cloudflare R2 Connectivity Verification - '.now()->utc()->toIso8601String();
 
             $client->putObject(['Bucket' => $bucket, 'Key' => $testKey, 'Body' => $payload]);
             $head = $client->headObject(['Bucket' => $bucket, 'Key' => $testKey]);
@@ -287,7 +292,7 @@ class StorageAdapterManager
                 ];
             }
 
-            return ['ok' => false, 'message' => 'Cloudflare R2 connection failed: ' . $e->getMessage()];
+            return ['ok' => false, 'message' => 'Cloudflare R2 connection failed: '.$e->getMessage()];
         }
     }
 
@@ -346,8 +351,8 @@ class StorageAdapterManager
                 return ['ok' => false, 'message' => "SFTP authentication failed on {$safeHost}:{$port}."];
             }
 
-            $testKey = rtrim($targetDir, '/') . '/.sitevaulta-write-test-' . uniqid() . '.txt';
-            $payload = 'SiteVaulta SFTP Connectivity Verification - ' . now()->utc()->toIso8601String();
+            $testKey = rtrim($targetDir, '/').'/.sitevaulta-write-test-'.uniqid().'.txt';
+            $payload = 'SiteVaulta SFTP Connectivity Verification - '.now()->utc()->toIso8601String();
 
             $dir = dirname($testKey);
             if (! $sftp->is_dir($dir)) {
@@ -373,7 +378,7 @@ class StorageAdapterManager
                 ];
             }
 
-            return ['ok' => false, 'message' => 'VPS / SFTP connection failed: ' . $e->getMessage()];
+            return ['ok' => false, 'message' => 'VPS / SFTP connection failed: '.$e->getMessage()];
         }
     }
 
@@ -415,7 +420,7 @@ class StorageAdapterManager
         $clientSecret = trim((string) ($creds['client_secret'] ?? ''));
         $refreshToken = trim((string) ($creds['refresh_token'] ?? ''));
 
-        $client = new GoogleClient();
+        $client = new GoogleClient;
         $client->addScope(GoogleDriveService::DRIVE);
 
         if ($serviceAccountJson !== '') {
@@ -429,7 +434,7 @@ class StorageAdapterManager
             $client->setClientSecret($clientSecret);
             $tokenData = $client->fetchAccessTokenWithRefreshToken($refreshToken);
             if (isset($tokenData['error'])) {
-                throw new \RuntimeException('Google OAuth Token Error: ' . ($tokenData['error_description'] ?? $tokenData['error']));
+                throw new \RuntimeException('Google OAuth Token Error: '.($tokenData['error_description'] ?? $tokenData['error']));
             }
         }
 
@@ -470,7 +475,7 @@ class StorageAdapterManager
             }
 
             // 3. Auto-create folder if it doesn't exist
-            $folderMetadata = new \Google\Service\Drive\DriveFile([
+            $folderMetadata = new DriveFile([
                 'name' => $targetFolder,
                 'mimeType' => 'application/vnd.google-apps.folder',
             ]);
@@ -490,11 +495,12 @@ class StorageAdapterManager
         GoogleClient $client,
         string $localFilePath,
         string $fileName,
-        ?string $parentFolderId
+        ?string $parentFolderId,
+        ?Closure $onBytesUploaded = null
     ): ?string {
         $fileSize = (int) filesize($localFilePath);
 
-        $fileMetadata = new \Google\Service\Drive\DriveFile([
+        $fileMetadata = new DriveFile([
             'name' => $fileName,
             'parents' => $parentFolderId ? [$parentFolderId] : [],
         ]);
@@ -517,7 +523,7 @@ class StorageAdapterManager
         $client->setDefer(true);
         $request = $drive->files->create($fileMetadata, ['fields' => 'id, name, size']);
 
-        $media = new \Google\Http\MediaFileUpload(
+        $media = new MediaFileUpload(
             $client,
             $request,
             'application/zip',
@@ -528,27 +534,33 @@ class StorageAdapterManager
         $media->setFileSize($fileSize);
 
         $status = false;
+        $bytesSent = 0;
         $handle = fopen($localFilePath, 'rb');
         while (! $status && ! feof($handle)) {
             $chunk = fread($handle, $chunkSizeBytes);
             $status = $media->nextChunk($chunk);
+            $bytesSent += strlen($chunk);
+            if ($onBytesUploaded !== null) {
+                $onBytesUploaded($bytesSent);
+            }
         }
         fclose($handle);
         $client->setDefer(false);
 
-        return $status instanceof \Google\Service\Drive\DriveFile ? $status->getId() : null;
+        return $status instanceof DriveFile ? $status->getId() : null;
     }
 
     public static function uploadArtifactFile(
         StorageConnection $storage,
         string $localFilePath,
-        string $remoteObjectPath
+        string $remoteObjectPath,
+        ?Closure $onBytesUploaded = null
     ): array {
         $expectedSize = (int) filesize($localFilePath);
 
         // Always keep a local vault mirror in storage/app/private/vault-mirror for local/demo verification & instant streaming fallback
         $mirrorDisk = Storage::disk('local');
-        $mirrorPath = 'vault-mirror/' . ltrim($remoteObjectPath, '/');
+        $mirrorPath = 'vault-mirror/'.ltrim($remoteObjectPath, '/');
         $stream = fopen($localFilePath, 'rb');
         $mirrorDisk->writeStream($mirrorPath, $stream);
         if (is_resource($stream)) {
@@ -577,7 +589,8 @@ class StorageAdapterManager
                         client: $client,
                         localFilePath: $localFilePath,
                         fileName: basename($remoteObjectPath),
-                        parentFolderId: $parentFolderId
+                        parentFolderId: $parentFolderId,
+                        onBytesUploaded: $onBytesUploaded
                     );
                     $liveUploadSuccess = true;
                 }
@@ -590,6 +603,9 @@ class StorageAdapterManager
                         'Bucket' => $creds['bucket'],
                         'Key' => ltrim($remoteObjectPath, '/'),
                         'Body' => $bodyStream,
+                        '@http' => $onBytesUploaded === null ? [] : [
+                            'progress' => fn (int $downloadTotal, int $downloaded, int $uploadTotal, int $uploaded) => $onBytesUploaded($uploaded),
+                        ],
                     ]);
                     if (is_resource($bodyStream)) {
                         fclose($bodyStream);
@@ -606,16 +622,16 @@ class StorageAdapterManager
                         if (! $sftp->is_dir($remoteDir)) {
                             $sftp->mkdir($remoteDir, -1, true);
                         }
-                        $sftp->put($remoteObjectPath, $localFilePath, SFTP::SOURCE_LOCAL_FILE);
+                        $sftp->put($remoteObjectPath, $localFilePath, SFTP::SOURCE_LOCAL_FILE, -1, -1, $onBytesUploaded);
                         $liveUploadSuccess = true;
                     }
                 }
             }
         } catch (\Throwable $e) {
-            \Illuminate\Support\Facades\Log::warning("Live cloud upload failed for storage [{$storage->name}]: " . $e->getMessage());
+            Log::warning("Live cloud upload failed for storage [{$storage->name}]: ".$e->getMessage());
             $storage->update([
                 'health_status' => 'warning',
-                'last_error' => 'Live upload failed: ' . $e->getMessage() . '. File preserved in local vault mirror.',
+                'last_error' => 'Live upload failed: '.$e->getMessage().'. File preserved in local vault mirror.',
             ]);
 
             if (($storage->credentials['strict_remote'] ?? false) === true) {
@@ -645,7 +661,7 @@ class StorageAdapterManager
         int $expectedSizeBytes
     ): bool {
         $mirrorDisk = Storage::disk('local');
-        $mirrorPath = 'vault-mirror/' . ltrim($remoteObjectPath, '/');
+        $mirrorPath = 'vault-mirror/'.ltrim($remoteObjectPath, '/');
 
         if ($mirrorDisk->exists($mirrorPath)) {
             return $mirrorDisk->size($mirrorPath) === $expectedSizeBytes;
@@ -677,7 +693,7 @@ class StorageAdapterManager
             }
         }
 
-        return \Illuminate\Support\Facades\URL::temporarySignedRoute(
+        return URL::temporarySignedRoute(
             'artifacts.signed-download',
             now()->addMinutes($ttlMinutes),
             ['artifact' => $artifact->uuid]
@@ -687,7 +703,7 @@ class StorageAdapterManager
     public static function openArtifactReadStream(BackupArtifact $artifact)
     {
         $mirrorDisk = Storage::disk('local');
-        $mirrorPath = 'vault-mirror/' . ltrim($artifact->remote_path, '/');
+        $mirrorPath = 'vault-mirror/'.ltrim($artifact->remote_path, '/');
 
         if ($mirrorDisk->exists($mirrorPath)) {
             return $mirrorDisk->readStream($mirrorPath);
@@ -699,7 +715,7 @@ class StorageAdapterManager
     public static function deleteArtifactFromStorage(BackupArtifact $artifact): bool
     {
         $mirrorDisk = Storage::disk('local');
-        $mirrorPath = 'vault-mirror/' . ltrim($artifact->remote_path, '/');
+        $mirrorPath = 'vault-mirror/'.ltrim($artifact->remote_path, '/');
 
         if ($mirrorDisk->exists($mirrorPath)) {
             $mirrorDisk->delete($mirrorPath);

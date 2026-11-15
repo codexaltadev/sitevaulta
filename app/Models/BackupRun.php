@@ -40,6 +40,10 @@ class BackupRun extends Model
         'anomaly_reason',
         'attempt_count',
         'started_at',
+        'stage_started_at',
+        'progress_done',
+        'progress_total',
+        'progress_updated_at',
         'completed_at',
         'duration_seconds',
         'retention_expires_at',
@@ -63,6 +67,10 @@ class BackupRun extends Model
             'is_anomaly' => 'boolean',
             'attempt_count' => 'integer',
             'started_at' => 'datetime',
+            'stage_started_at' => 'datetime',
+            'progress_done' => 'integer',
+            'progress_total' => 'integer',
+            'progress_updated_at' => 'datetime',
             'completed_at' => 'datetime',
             'duration_seconds' => 'integer',
             'retention_expires_at' => 'datetime',
@@ -127,9 +135,25 @@ class BackupRun extends Model
         return round($bytes / (1024 ** $pow), 2).' '.$units[$pow];
     }
 
+    /**
+     * Overall progress from the stage and, when the expected item count is known, how far the
+     * stage's counter has got. Never reaches the end of a stage before the stage actually ends.
+     */
     public function progressPercent(): int
     {
-        return $this->status?->progressPercent() ?? 0;
+        if (! $this->status) {
+            return 0;
+        }
+
+        [$stageStart, $stageEnd] = $this->status->progressRange();
+
+        if (! $this->status->isInProgress() || ! $this->progress_total || $this->progress_done === null) {
+            return $stageStart;
+        }
+
+        $stageFraction = min(0.99, $this->progress_done / $this->progress_total);
+
+        return (int) floor($stageStart + ($stageEnd - $stageStart) * $stageFraction);
     }
 
     public function stageDescription(): string

@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Enums\BackupRunStatus;
 use App\Enums\BackupScope;
 use App\Enums\BackupStrategy;
 use App\Enums\DownloadMode;
@@ -45,6 +46,7 @@ class BackupPolicy extends Model
         'status',
         'last_run_at',
         'next_run_at',
+        'queued_at',
     ];
 
     protected function casts(): array
@@ -65,6 +67,7 @@ class BackupPolicy extends Model
             'forecast_snapshot' => 'array',
             'last_run_at' => 'datetime',
             'next_run_at' => 'datetime',
+            'queued_at' => 'datetime',
         ];
     }
 
@@ -113,5 +116,14 @@ class BackupPolicy extends Model
     public function backupRuns(): HasMany
     {
         return $this->hasMany(BackupRun::class);
+    }
+
+    /**
+     * Whether a backup of this policy is waiting in the queue or running right now.
+     */
+    public function hasBackupInProgress(): bool
+    {
+        return $this->queued_at !== null
+            || $this->backupRuns()->whereIn('status', BackupRunStatus::inProgressCases())->exists();
     }
 }

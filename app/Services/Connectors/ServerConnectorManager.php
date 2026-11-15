@@ -7,6 +7,7 @@ use App\DataTransferObjects\ExtractionResult;
 use App\Enums\DatabaseDriver;
 use App\Enums\FileProtocol;
 use App\Models\ServerConnection;
+use App\Services\Backup\BackupProgressReporter;
 use App\Services\Security\SsrfValidator;
 use App\Services\Security\WebsiteSecurityScannerService;
 use Illuminate\Support\Facades\Http;
@@ -380,7 +381,8 @@ class ServerConnectorManager
         bool $includeFiles,
         bool $includeDatabase,
         array $excludePaths = [],
-        ?array $previousManifest = null
+        ?array $previousManifest = null,
+        ?BackupProgressReporter $progress = null
     ): ExtractionResult {
         $manifest = [];
         $sourceFilesCount = 0;
@@ -399,6 +401,7 @@ class ServerConnectorManager
                 'mtime' => time(),
                 'sha1' => sha1_file($dbDumpFile),
             ];
+            $progress?->advance();
         }
 
         // 2. Extract Website Files (Full or Incremental Diff)
@@ -412,7 +415,8 @@ class ServerConnectorManager
                 $connection,
                 $filesSubDir,
                 $excludePaths,
-                $previousManifest
+                $previousManifest,
+                $progress
             );
 
             $sourceFilesCount += $fileStats['source_count'];
@@ -571,7 +575,8 @@ class ServerConnectorManager
         ServerConnection $connection,
         string $filesSubDir,
         array $excludePaths,
-        ?array $previousManifest
+        ?array $previousManifest,
+        ?BackupProgressReporter $progress = null
     ): array {
         $creds = $connection->file_credentials ?? [];
         $rootPath = rtrim((string) ($creds['root_path'] ?? '/var/www/html'), '/');
@@ -592,7 +597,8 @@ class ServerConnectorManager
                         '',
                         $filesSubDir,
                         $excludePaths,
-                        $previousManifest
+                        $previousManifest,
+                        $progress
                     );
                 }
             } catch (\Throwable) {
@@ -612,7 +618,8 @@ class ServerConnectorManager
                 '',
                 $filesSubDir,
                 $excludePaths,
-                $previousManifest
+                $previousManifest,
+                progress: $progress
             );
         }
 
@@ -650,7 +657,8 @@ class ServerConnectorManager
         string $relativeDir,
         string $localTargetBase,
         array $excludePaths,
-        ?array $previousManifest
+        ?array $previousManifest,
+        ?BackupProgressReporter $progress = null
     ): array {
         $remoteDir = $relativeDir === '' ? $baseRoot : "{$baseRoot}/{$relativeDir}";
         $rawList = $sftp->rawlist($remoteDir) ?: [];
@@ -672,7 +680,7 @@ class ServerConnectorManager
 
             $isDir = (($stat['type'] ?? 0) === NET_SFTP_TYPE_DIRECTORY);
             if ($isDir) {
-                $sub = self::walkSftpDirectory($sftp, $baseRoot, $relPath, $localTargetBase, $excludePaths, $previousManifest);
+                $sub = self::walkSftpDirectory($sftp, $baseRoot, $relPath, $localTargetBase, $excludePaths, $previousManifest, $progress);
                 $sourceCount += $sub['source_count'];
                 $changedCount += $sub['changed_count'];
                 $rawBytes += $sub['raw_bytes'];
@@ -704,6 +712,8 @@ class ServerConnectorManager
                 $sftp->get("{$baseRoot}/{$relPath}", $localFile);
                 $changedCount++;
             }
+
+            $progress?->advance();
         }
 
         return [
@@ -721,7 +731,8 @@ class ServerConnectorManager
         string $localTargetBase,
         array $excludePaths,
         ?array $previousManifest,
-        int $depth = 0
+        int $depth = 0,
+        ?BackupProgressReporter $progress = null
     ): array {
         if ($depth > 64) {
             throw new \RuntimeException("cPanel directory tree is too deep at [{$relativeDir}] (possible symlink loop).");
@@ -748,7 +759,7 @@ class ServerConnectorManager
             }
 
             if ($entry['type'] === 'dir') {
-                $sub = self::walkCPanelDirectory($client, $baseRoot, $relPath, $localTargetBase, $excludePaths, $previousManifest, $depth + 1);
+                $sub = self::walkCPanelDirectory($client, $baseRoot, $relPath, $localTargetBase, $excludePaths, $previousManifest, $depth + 1, $progress);
                 $sourceCount += $sub['source_count'];
                 $changedCount += $sub['changed_count'];
                 $rawBytes += $sub['raw_bytes'];
@@ -784,6 +795,8 @@ class ServerConnectorManager
                 $client->downloadFile("{$baseRoot}/{$relPath}", $localFile, $fileSize);
                 $changedCount++;
             }
+
+            $progress?->advance();
         }
 
         return [

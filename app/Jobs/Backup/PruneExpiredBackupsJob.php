@@ -8,14 +8,23 @@ use App\Models\BackupRun;
 use App\Services\Security\AuditLogService;
 use App\Services\Storage\StorageAdapterManager;
 use Illuminate\Bus\Queueable;
+use Illuminate\Contracts\Queue\ShouldBeUnique;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
 
-class PruneExpiredBackupsJob implements ShouldQueue
+/**
+ * Unique: one pruning pass waiting in the queue already covers everything, so more are dropped.
+ */
+class PruneExpiredBackupsJob implements ShouldBeUnique, ShouldQueue
 {
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
+
+    /**
+     * Release the uniqueness lock after an hour even if the job was lost without running.
+     */
+    public int $uniqueFor = 3600;
 
     public function handle(): int
     {
@@ -83,4 +92,3 @@ class PruneExpiredBackupsJob implements ShouldQueue
         return $prunedCount;
     }
 }
-

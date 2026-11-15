@@ -5,10 +5,12 @@ namespace App\Filament\App\Resources\BackupRuns\Tables;
 use App\Enums\BackupRunStatus;
 use App\Enums\DownloadMode;
 use App\Models\BackupRun;
+use App\Models\Workspace;
 use App\Services\Backup\ArchivePackagerService;
 use App\Services\Restore\DownloadTokenService;
 use App\Services\Restore\RestoreGuideGenerator;
 use Filament\Actions\Action;
+use Filament\Facades\Filament;
 use Filament\Forms\Components\Radio;
 use Filament\Forms\Components\TextInput;
 use Filament\Notifications\Notification;
@@ -26,6 +28,7 @@ class BackupRunsTable
     {
         return $table
             ->defaultSort('id', 'desc')
+            ->poll(fn (): string => self::hasRunningBackups() ? '5s' : '30s')
             ->columns([
                 TextColumn::make('id')
                     ->label('Run #')
@@ -219,5 +222,16 @@ class BackupRunsTable
                     }),
             ]);
 
+    }
+
+    /**
+     * Refresh quickly only while a backup is running, so the list doesn't keep querying when idle.
+     */
+    private static function hasRunningBackups(): bool
+    {
+        $workspace = Filament::getTenant();
+
+        return $workspace instanceof Workspace
+            && $workspace->backupRuns()->whereIn('status', BackupRunStatus::inProgressCases())->exists();
     }
 }

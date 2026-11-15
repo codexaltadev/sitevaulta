@@ -26,14 +26,7 @@ class RecentBackupStreamWidget extends Widget
         }
 
         $hasActive = $workspace->backupRuns()
-            ->whereIn('status', [
-                BackupRunStatus::Queued,
-                BackupRunStatus::Connecting,
-                BackupRunStatus::Extracting,
-                BackupRunStatus::Packaging,
-                BackupRunStatus::Uploading,
-                BackupRunStatus::Verifying,
-            ])
+            ->whereIn('status', BackupRunStatus::inProgressCases())
             ->exists();
 
         return $hasActive ? '3s' : '20s';

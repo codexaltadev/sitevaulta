@@ -52,6 +52,16 @@ class EditBackupPolicy extends EditRecord
                         ->onColor('danger'),
                 ])
                 ->action(function (BackupPolicy $record, array $data): void {
+                    if ($record->hasBackupInProgress()) {
+                        Notification::make()
+                            ->title('A backup of this policy is already queued or running')
+                            ->body('It was not started again. Follow it on the Live Backups page.')
+                            ->warning()
+                            ->send();
+
+                        return;
+                    }
+
                     $email = isset($data['notification_email']) ? trim((string) $data['notification_email']) : $record->notification_email;
                     $notifyOnSuccess = (bool) ($data['notify_on_success'] ?? true);
                     $notifyOnFailure = (bool) ($data['notify_on_failure'] ?? true);
