@@ -84,6 +84,7 @@ class BackupRunsTable
             ])
             ->recordActions([
                 Action::make('secureDownload')
+                    ->authorize('operate')
                     ->label('Secure Download')
                     ->icon(Heroicon::OutlinedArrowDownTray)
                     ->color('success')

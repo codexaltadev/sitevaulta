@@ -91,12 +91,14 @@ class ViewMonitor extends Page
     {
         return [
             Action::make('testNotification')
+                ->authorize('operate')
                 ->label('Test Notification')
                 ->icon(Heroicon::OutlinedBellAlert)
                 ->color('gray')
                 ->action(fn () => $this->sendTestNotification()),
 
             Action::make('checkNow')
+                ->authorize('operate')
                 ->label('Check now')
                 ->icon(Heroicon::OutlinedArrowPath)
                 ->color('gray')
@@ -104,6 +106,7 @@ class ViewMonitor extends Page
                 ->action(fn () => $this->checkNow()),
 
             Action::make('acceptDnsBaseline')
+                ->authorize('update')
                 ->label('Accept current DNS')
                 ->icon(Heroicon::OutlinedCheckBadge)
                 ->color('warning')
@@ -119,6 +122,7 @@ class ViewMonitor extends Page
                 }),
 
             Action::make('pause')
+                ->authorize('update')
                 ->label('Pause')
                 ->icon(Heroicon::OutlinedPause)
                 ->color('gray')
@@ -129,6 +133,7 @@ class ViewMonitor extends Page
                 }),
 
             Action::make('resume')
+                ->authorize('update')
                 ->label('Resume')
                 ->icon(Heroicon::OutlinedPlay)
                 ->visible(fn (): bool => $this->record->status === MonitorStatus::Paused)
@@ -138,6 +143,7 @@ class ViewMonitor extends Page
                 }),
 
             Action::make('edit')
+                ->authorize('update')
                 ->label(fn (): string => $this->record->parent_id ? 'Edit in main monitor' : 'Edit')
                 ->icon(Heroicon::OutlinedCog6Tooth)
                 ->url(fn (): string => MonitorResource::getUrl('edit', ['record' => $this->record->parent_id ?? $this->record])),

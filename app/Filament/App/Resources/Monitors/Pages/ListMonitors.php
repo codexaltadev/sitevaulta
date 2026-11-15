@@ -72,6 +72,7 @@ class ListMonitors extends Page
     {
         return [
             Action::make('importWebsites')
+                ->authorize('create')
                 ->label('Import from websites')
                 ->icon(Heroicon::OutlinedArrowDownTray)
                 ->color('gray')
@@ -95,6 +96,7 @@ class ListMonitors extends Page
                 ->action(fn (array $data) => $this->downloadMonthlyReport((string) $data['month'])),
 
             Action::make('create')
+                ->authorize('create')
                 ->label('New')
                 ->icon(Heroicon::OutlinedPlus)
                 ->url(MonitorResource::getUrl('create')),

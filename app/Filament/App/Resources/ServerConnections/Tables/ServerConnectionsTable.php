@@ -44,6 +44,7 @@ class ServerConnectionsTable
             ])
             ->recordActions([
                 Action::make('downloadAgentScript')
+                    ->authorize('update')
                     ->label('Download Agent PHP')
                     ->icon(Heroicon::OutlinedArrowDownTray)
                     ->color('success')
@@ -72,6 +73,7 @@ class ServerConnectionsTable
                     }),
 
                 Action::make('testConnection')
+                    ->authorize('operate')
                     ->label('Test Connection')
                     ->icon(Heroicon::OutlinedBolt)
                     ->color('info')

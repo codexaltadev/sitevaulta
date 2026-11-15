@@ -101,6 +101,7 @@ class AnnouncementsRelationManager extends RelationManager
             ])
             ->recordActions([
                 Action::make('resolve')
+                    ->authorize('update')
                     ->label('Resolve')
                     ->icon(Heroicon::OutlinedCheckCircle)
                     ->color('success')

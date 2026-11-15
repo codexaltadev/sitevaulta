@@ -42,6 +42,7 @@ class StorageConnectionsTable
             ])
             ->recordActions([
                 Action::make('testStorage')
+                    ->authorize('operate')
                     ->label('Check Connection')
                     ->icon(Heroicon::OutlinedCheckCircle)
                     ->color('info')

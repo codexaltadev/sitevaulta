@@ -39,7 +39,8 @@ class MaintenanceWindowsTable
                     ->label('Monitors')
                     ->counts('monitors'),
                 ToggleColumn::make('is_active')
-                    ->label('Active'),
+                    ->label('Active')
+                    ->disabled(fn (MaintenanceWindow $record): bool => ! (auth()->user()?->can('update', $record) ?? false)),
             ])
             ->recordActions([
                 EditAction::make(),

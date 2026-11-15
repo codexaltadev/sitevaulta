@@ -169,6 +169,7 @@ class WebsitesTable
                         ->openUrlInNewTab(),
 
                     Action::make('scanMalwareReadOnly')
+                        ->authorize('operate')
                         ->label('Scan Malware (Read-Only)')
                         ->icon(Heroicon::OutlinedShieldCheck)
                         ->color('warning')
@@ -201,6 +202,7 @@ class WebsitesTable
                         }),
 
                     Action::make('checkLiveUptime')
+                        ->authorize('operate')
                         ->label('Check Live Status')
                         ->icon(Heroicon::OutlinedSignal)
                         ->color('success')
@@ -223,6 +225,7 @@ class WebsitesTable
                         }),
 
                     Action::make('verifyDomain')
+                        ->authorize('update')
                         ->label('Verify Ownership')
                         ->icon(Heroicon::OutlinedCheckBadge)
                         ->color('success')
@@ -273,6 +276,7 @@ class WebsitesTable
                         }),
 
                     Action::make('generateWebhookToken')
+                        ->authorize('update')
                         ->label('CI/CD Pre-Deploy Token')
                         ->icon(Heroicon::OutlinedKey)
                         ->color('info')

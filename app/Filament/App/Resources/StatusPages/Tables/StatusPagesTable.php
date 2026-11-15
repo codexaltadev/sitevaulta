@@ -44,7 +44,8 @@ class StatusPagesTable
                     ->trueColor('warning')
                     ->falseColor('gray'),
                 ToggleColumn::make('is_published')
-                    ->label('Published'),
+                    ->label('Published')
+                    ->disabled(fn (StatusPage $record): bool => ! (auth()->user()?->can('update', $record) ?? false)),
             ])
             ->recordActions([
                 Action::make('open')
@@ -53,6 +54,7 @@ class StatusPagesTable
                     ->color('gray')
                     ->url(fn (StatusPage $record): string => $record->publicUrl(), shouldOpenInNewTab: true),
                 Action::make('removePassword')
+                    ->authorize('update')
                     ->label('Remove password')
                     ->icon(Heroicon::OutlinedLockOpen)
                     ->color('gray')

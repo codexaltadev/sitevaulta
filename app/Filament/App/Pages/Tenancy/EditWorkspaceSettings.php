@@ -5,6 +5,7 @@ namespace App\Filament\App\Pages\Tenancy;
 use App\Enums\DownloadMode;
 use App\Models\Workspace;
 use App\Services\Security\AuditLogService;
+use App\Services\Security\WorkspacePermissions;
 use App\Services\Settings\SystemSettingsService;
 use App\Services\Settings\WorkspaceSettingsService;
 use Filament\Forms\Components\ColorPicker;
@@ -25,6 +26,15 @@ class EditWorkspaceSettings extends EditTenantProfile
     public static function getLabel(): string
     {
         return 'Workspace Dynamic Settings';
+    }
+
+    /**
+     * Owners and Admins change workspace settings; Operators and Viewers do not see the page.
+     */
+    public static function canView(Model $tenant): bool
+    {
+        return $tenant instanceof Workspace
+            && (WorkspacePermissions::roleOf(auth()->user(), $tenant)?->canManageResources() ?? false);
     }
 
     protected function mutateFormDataBeforeFill(array $data): array

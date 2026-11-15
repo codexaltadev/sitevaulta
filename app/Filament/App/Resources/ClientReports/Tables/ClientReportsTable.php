@@ -70,6 +70,7 @@ class ClientReportsTable
                         );
                     }),
                 Action::make('sendNow')
+                    ->authorize('update')
                     ->label('Send Report Now')
                     ->icon(Heroicon::OutlinedPaperAirplane)
                     ->color('info')

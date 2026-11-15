@@ -36,6 +36,7 @@ class BackupTemplatesTable
             ])
             ->recordActions([
                 Action::make('applyToExistingPolicies')
+                    ->authorize('update')
                     ->label('Sync to Linked Policies')
                     ->icon(Heroicon::OutlinedArrowPath)
                     ->color('info')

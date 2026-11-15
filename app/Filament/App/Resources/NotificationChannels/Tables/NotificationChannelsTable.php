@@ -30,6 +30,7 @@ class NotificationChannelsTable
             ])
             ->recordActions([
                 Action::make('sendTestAlert')
+                    ->authorize('operate')
                     ->label('Send Test Alert')
                     ->icon(Heroicon::OutlinedPaperAirplane)
                     ->color('info')

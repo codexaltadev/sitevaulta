@@ -11,6 +11,7 @@ use App\Models\Payment;
 use App\Models\Plan;
 use App\Models\Workspace;
 use App\Services\Billing\MultiGatewayBillingService;
+use App\Services\Security\WorkspacePermissions;
 use App\Services\Settings\SystemSettingsService;
 use BackedEnum;
 use Filament\Actions\Action;
@@ -44,6 +45,14 @@ class ManageBillingSubscription extends Page
     protected static ?string $slug = 'billing';
 
     protected static ?int $navigationSort = 10;
+
+    /**
+     * Plans and payments are the workspace owner's decision.
+     */
+    public static function canAccess(): bool
+    {
+        return WorkspacePermissions::currentRole()?->canManageBilling() ?? false;
+    }
 
     public ?array $data = [];
 

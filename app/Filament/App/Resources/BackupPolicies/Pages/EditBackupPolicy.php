@@ -26,6 +26,7 @@ class EditBackupPolicy extends EditRecord
     {
         return [
             Action::make('runBackupNow')
+                ->authorize('operate')
                 ->label('Run Backup Now')
                 ->icon(Heroicon::OutlinedPlay)
                 ->color('success')

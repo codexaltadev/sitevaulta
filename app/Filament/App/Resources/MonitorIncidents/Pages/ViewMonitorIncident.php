@@ -58,6 +58,7 @@ class ViewMonitorIncident extends Page
                 ->url(fn (): string => MonitorResource::getUrl('view', ['record' => $this->record->monitor_id])),
 
             Action::make('toggleVisibility')
+                ->authorize('update')
                 ->label(fn (): string => $this->record->is_excluded_from_reports ? 'Include in reports' : 'Exclude from reports')
                 ->icon(fn (): Heroicon => $this->record->is_excluded_from_reports ? Heroicon::OutlinedEye : Heroicon::OutlinedEyeSlash)
                 ->color('gray')
@@ -66,6 +67,7 @@ class ViewMonitorIncident extends Page
                 ])),
 
             Action::make('downloadResponse')
+                ->authorize('operate')
                 ->label('Download response')
                 ->icon(Heroicon::OutlinedArrowDownTray)
                 ->action(fn (): StreamedResponse => $this->downloadResponse()),

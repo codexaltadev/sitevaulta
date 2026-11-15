@@ -19,6 +19,7 @@ class EditStorageConnection extends EditRecord
     {
         return [
             Action::make('checkConnection')
+                ->authorize('operate')
                 ->label('Check Connection')
                 ->icon(Heroicon::OutlinedCheckCircle)
                 ->color('info')

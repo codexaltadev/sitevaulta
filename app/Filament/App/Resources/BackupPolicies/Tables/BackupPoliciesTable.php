@@ -57,6 +57,7 @@ class BackupPoliciesTable
             ])
             ->recordActions([
                 Action::make('runBackupNow')
+                    ->authorize('operate')
                     ->label('Run Backup Now')
                     ->icon(Heroicon::OutlinedPlay)
                     ->color('success')

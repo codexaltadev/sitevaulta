@@ -100,6 +100,7 @@ class MonitorIncidentsTable
             ])
             ->recordActions([
                 Action::make('toggleVisibility')
+                    ->authorize('update')
                     ->label(fn (MonitorIncident $record): string => $record->is_excluded_from_reports ? 'Include' : 'Exclude')
                     ->icon(fn (MonitorIncident $record): Heroicon => $record->is_excluded_from_reports ? Heroicon::OutlinedEye : Heroicon::OutlinedEyeSlash)
                     ->color('gray')

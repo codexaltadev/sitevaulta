@@ -11,6 +11,7 @@ use App\Models\Payment;
 use App\Models\Workspace;
 use App\Services\Billing\EmailWalletService;
 use App\Services\Security\AuditLogService;
+use App\Services\Security\WorkspacePermissions;
 use App\Services\Settings\SystemSettingsService;
 use BackedEnum;
 use Filament\Actions\Action;
@@ -20,7 +21,6 @@ use Filament\Forms\Components\Select;
 use Filament\Forms\Components\TextInput;
 use Filament\Notifications\Notification;
 use Filament\Pages\Page;
-use Filament\Schemas\Components\Actions;
 use Filament\Schemas\Components\EmbeddedSchema;
 use Filament\Schemas\Components\Form;
 use Filament\Schemas\Components\Section;
@@ -47,6 +47,14 @@ class ManageEmailWalletAndReferrals extends Page
 
     protected static ?int $navigationSort = 11;
 
+    /**
+     * Buying email credit and applying referral codes spend the workspace's money: owners only.
+     */
+    public static function canAccess(): bool
+    {
+        return WorkspacePermissions::currentRole()?->canManageBilling() ?? false;
+    }
+
     public ?array $data = [];
 
     public function mount(): void
@@ -55,7 +63,7 @@ class ManageEmailWalletAndReferrals extends Page
         $workspace = Filament::getTenant();
         EmailWalletService::ensureReferralCode($workspace);
 
-        if ( EmailPackage::count() === 0 ) {
+        if (EmailPackage::count() === 0) {
             EmailWalletService::seedDefaultEmailPackages();
         }
 
@@ -142,7 +150,7 @@ class ManageEmailWalletAndReferrals extends Page
                                     '</div>'.
                                     '</div>'.
                                     "<div style='margin-top:12px;padding:10px 14px;background:var(--sv-surface);border:1px solid var(--sv-border);border-radius:8px;font-size:13px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;'>".
-                                        "<div><strong>🔗 Your Shareable Referral Link:</strong> <code>".e($refUrl)."</code></div>".
+                                        '<div><strong>🔗 Your Shareable Referral Link:</strong> <code>'.e($refUrl).'</code></div>'.
                                         "<span style='color:var(--sv-success);font-weight:700;'>Refer a user who buys any package &rarr; Earn Free Email Credits!</span>".
                                     '</div>'.
                                     '</div>'
@@ -221,7 +229,7 @@ class ManageEmailWalletAndReferrals extends Page
                                                     "<div style='padding:14px;border-radius:10px;background:var(--sv-bg);border:1px solid var(--sv-primary);color:var(--sv-text);line-height:1.75;'>".
                                                     "<div style='font-size:15px;font-weight:800;color:var(--sv-primary);'>".e($pkg->name).'</div>'.
                                                     "<div style='color:var(--sv-text-dim);font-size:13px;margin-bottom:8px;'>".e($pkg->description).'</div>'.
-                                                    "<div><strong>Base Email Credits:</strong> ".number_format($pkg->credits_amount).' Credits</div>'.
+                                                    '<div><strong>Base Email Credits:</strong> '.number_format($pkg->credits_amount).' Credits</div>'.
                                                     ($pkg->bonus_credits > 0 ? "<div style='color:var(--sv-success);'><strong>Bonus Free Credits:</strong> +".number_format($pkg->bonus_credits).' Credits</div>' : '').
                                                     "<div style='font-weight:700;'><strong>Total Credits Added to Wallet:</strong> ".number_format($pkg->totalCredits()).' Email Credits (Never Expire)</div>'.
                                                     "<div style='font-size:17px;font-weight:800;margin-top:8px;color:var(--sv-primary);'>Total Payable: {$symbol}".number_format($totalAmt, 2)." {$currency}</div>".
@@ -331,7 +339,7 @@ class ManageEmailWalletAndReferrals extends Page
 
                                                 $referredBy = $workspace->referredByWorkspace;
                                                 $referredByBanner = $referredBy
-                                                    ? "<div style='margin-top:10px;padding:10px 14px;border-radius:8px;background:rgba(16,185,129,0.12);border:1px solid rgba(16,185,129,0.3);color:var(--sv-success);font-weight:600;'>✅ Your workspace was referred by <strong>".e($referredBy->name)."</strong> (<code>".e($referredBy->referral_code).'</code>).</div>'
+                                                    ? "<div style='margin-top:10px;padding:10px 14px;border-radius:8px;background:rgba(16,185,129,0.12);border:1px solid rgba(16,185,129,0.3);color:var(--sv-success);font-weight:600;'>✅ Your workspace was referred by <strong>".e($referredBy->name).'</strong> (<code>'.e($referredBy->referral_code).'</code>).</div>'
                                                     : '';
 
                                                 return new HtmlString(
@@ -596,7 +604,7 @@ class ManageEmailWalletAndReferrals extends Page
                 workspace: $workspace,
                 recipientEmail: $recipient,
                 subject: "[{$workspace->name}] Custom SMTP Diagnostic Test",
-                htmlBody: "<p>Your Custom SMTP configuration for workspace <strong>".e($workspace->name)."</strong> is working properly!</p><p>Emails sent using your own SMTP cost <strong>0 Digital Wallet Credits</strong>.</p>",
+                htmlBody: '<p>Your Custom SMTP configuration for workspace <strong>'.e($workspace->name).'</strong> is working properly!</p><p>Emails sent using your own SMTP cost <strong>0 Digital Wallet Credits</strong>.</p>',
                 overrideConfig: $smtpConfig
             );
 
@@ -643,4 +651,3 @@ class ManageEmailWalletAndReferrals extends Page
             ->send();
     }
 }
-

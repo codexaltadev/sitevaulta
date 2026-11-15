@@ -98,6 +98,7 @@ class VerifiedDomainsTable
                             ->copyable(),
                     ]),
                 Action::make('verify')
+                    ->authorize('update')
                     ->label('Verify now')
                     ->icon(Heroicon::OutlinedShieldCheck)
                     ->color('success')
