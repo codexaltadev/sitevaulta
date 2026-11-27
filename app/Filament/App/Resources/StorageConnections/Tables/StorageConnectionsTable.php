@@ -38,7 +38,9 @@ class StorageConnectionsTable
                         'healthy' => 'success',
                         'error', 'quota_exceeded' => 'danger',
                         default => 'warning',
-                    }),
+                    })
+                    ->description(fn (StorageConnection $record): ?string => $record->health_status === 'healthy' ? null : $record->last_error)
+                    ->wrap(),
             ])
             ->recordActions([
                 Action::make('testStorage')

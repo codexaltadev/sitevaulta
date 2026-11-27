@@ -5,6 +5,7 @@ namespace App\Providers\Filament;
 use App\Filament\App\Pages\Tenancy\EditWorkspaceSettings;
 use App\Filament\App\Pages\Tenancy\RegisterWorkspace;
 use App\Filament\App\Widgets\RecentBackupStreamWidget;
+use App\Filament\App\Widgets\StorageConnectionAlertWidget;
 use App\Filament\App\Widgets\StorageSavingsRadarWidget;
 use App\Filament\App\Widgets\WorkspaceHealthPulseWidget;
 use App\Filament\App\Widgets\WorkspaceOverviewWidget;
@@ -75,6 +76,7 @@ class AppPanelProvider extends PanelProvider
             ])
             ->discoverWidgets(in: app_path('Filament/App/Widgets'), for: 'App\\Filament\\App\\Widgets')
             ->widgets([
+                StorageConnectionAlertWidget::class,
                 WorkspaceHealthPulseWidget::class,
                 WorkspaceOverviewWidget::class,
                 StorageSavingsRadarWidget::class,

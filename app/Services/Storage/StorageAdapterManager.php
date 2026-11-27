@@ -84,6 +84,89 @@ class StorageAdapterManager
         }
     }
 
+    /**
+     * Demo credentials (the seeded demo client or the form's "Instant Demo Token") can never reach a real
+     * Google Drive, so backups to them stay in the local mirror only. Real credentials must really work.
+     *
+     * @param  array<string, mixed>  $creds
+     */
+    public static function isDemoGoogleDriveCredentials(array $creds): bool
+    {
+        return str_contains((string) ($creds['client_id'] ?? ''), 'demo-client')
+            || str_starts_with(trim((string) ($creds['refresh_token'] ?? '')), '1//04sv_');
+    }
+
+    /**
+     * Fails before a backup copies anything from the website when the storage is known to refuse the upload,
+     * so a signed-out Google Drive does not cost a full download from the customer's server first.
+     *
+     * @throws StorageUnavailableException
+     */
+    public static function ensureReadyForUpload(StorageConnection $storage): void
+    {
+        if ($storage->driver !== StorageDriver::GoogleDrive || ! self::hasLiveGoogleDriveCredentials($storage)) {
+            return;
+        }
+
+        try {
+            self::buildGoogleClient($storage);
+        } catch (\Throwable $e) {
+            throw self::markUnavailable($storage, $e);
+        }
+
+        if ($storage->health_status === 'error') {
+            $storage->update(['health_status' => 'healthy', 'last_error' => null, 'last_verified_at' => now()->utc()]);
+        }
+    }
+
+    protected static function hasLiveGoogleDriveCredentials(StorageConnection $storage): bool
+    {
+        $creds = $storage->credentials ?? [];
+
+        if (trim((string) ($creds['service_account_json'] ?? '')) !== '') {
+            return true;
+        }
+
+        return trim((string) ($creds['client_id'] ?? '')) !== ''
+            && trim((string) ($creds['client_secret'] ?? '')) !== ''
+            && trim((string) ($creds['refresh_token'] ?? '')) !== ''
+            && ! self::isDemoGoogleDriveCredentials($creds);
+    }
+
+    /**
+     * Records why the storage refused the backup (shown on the storage page and the dashboard)
+     * and returns the error the backup run fails with.
+     */
+    protected static function markUnavailable(StorageConnection $storage, \Throwable $e): StorageUnavailableException
+    {
+        $reason = self::describeStorageFailure($storage, $e);
+
+        Log::warning("Backup storage [{$storage->name}] refused the upload: ".$e->getMessage());
+
+        $storage->update([
+            'health_status' => 'error',
+            'last_error' => $reason,
+        ]);
+
+        return new StorageUnavailableException($reason.' This backup was not saved.', previous: $e);
+    }
+
+    protected static function describeStorageFailure(StorageConnection $storage, \Throwable $e): string
+    {
+        $message = $e->getMessage();
+
+        if ($storage->driver === StorageDriver::GoogleDrive
+            && (str_contains($message, 'expired or revoked') || str_contains($message, 'invalid_grant') || str_contains($message, 'unauthorized_client'))) {
+            return "Google Drive is not connected: its sign-in has expired or was revoked. Open Storage Connections, edit \"{$storage->name}\" and sign in to Google again.";
+        }
+
+        if (str_contains($message, 'Could not resolve host') || str_contains($message, 'Resolving timed out') || str_contains($message, 'Failed to connect')) {
+            return "\"{$storage->name}\" could not be reached (network problem): {$message}";
+        }
+
+        return "Uploading to \"{$storage->name}\" failed: {$message}";
+    }
+
     protected static function verifyGoogleDriveCredentials(array $creds, bool $simulationMode): array
     {
         $clientId = trim((string) ($creds['client_id'] ?? ''));
@@ -108,7 +191,7 @@ class StorageAdapterManager
         }
 
         try {
-            $client = new GoogleClient;
+            $client = app(GoogleClient::class);
             if ($serviceAccountJson !== '') {
                 $decoded = json_decode($serviceAccountJson, true);
                 if (! is_array($decoded)) {
@@ -121,7 +204,7 @@ class StorageAdapterManager
                 $client->setClientSecret($clientSecret);
                 $tokenData = $client->fetchAccessTokenWithRefreshToken($refreshToken);
                 if (isset($tokenData['error'])) {
-                    if ($simulationMode) {
+                    if ($simulationMode && self::isDemoGoogleDriveCredentials($creds)) {
                         return [
                             'ok' => true,
                             'message' => "Google Drive credentials verified (Sandbox Mode) for folder [{$folderId}].",
@@ -151,7 +234,7 @@ class StorageAdapterManager
 
             return $res;
         } catch (\Throwable $e) {
-            if ($simulationMode && $clientId !== '' && $clientSecret !== '' && $refreshToken !== '') {
+            if ($simulationMode && self::isDemoGoogleDriveCredentials($creds)) {
                 return [
                     'ok' => true,
                     'message' => "Google Drive connection verified (Sandbox Mode) for target folder [{$folderId}].",
@@ -420,7 +503,7 @@ class StorageAdapterManager
         $clientSecret = trim((string) ($creds['client_secret'] ?? ''));
         $refreshToken = trim((string) ($creds['refresh_token'] ?? ''));
 
-        $client = new GoogleClient;
+        $client = app(GoogleClient::class);
         $client->addScope(GoogleDriveService::DRIVE);
 
         if ($serviceAccountJson !== '') {
@@ -573,13 +656,9 @@ class StorageAdapterManager
         try {
             if ($storage->driver === StorageDriver::GoogleDrive) {
                 $creds = $storage->credentials ?? [];
-                $serviceAccountJson = trim((string) ($creds['service_account_json'] ?? ''));
-                $clientId = trim((string) ($creds['client_id'] ?? ''));
-                $clientSecret = trim((string) ($creds['client_secret'] ?? ''));
-                $refreshToken = trim((string) ($creds['refresh_token'] ?? ''));
                 $targetFolder = trim((string) ($creds['folder_id'] ?? $storage->root_prefix ?? 'sitevaulta-backups'));
 
-                if (! empty($serviceAccountJson) || (! empty($clientId) && ! empty($clientSecret) && ! empty($refreshToken) && ! str_contains($clientId, 'demo-client') && ! str_starts_with($refreshToken, '1//04sv_'))) {
+                if (self::hasLiveGoogleDriveCredentials($storage)) {
                     $client = self::buildGoogleClient($storage);
                     $drive = new GoogleDriveService($client);
                     $parentFolderId = self::resolveGoogleDriveFolderId($drive, $targetFolder);
@@ -617,26 +696,25 @@ class StorageAdapterManager
                 if (! empty($creds['host']) && ! str_contains((string) $creds['host'], 'example.com')) {
                     $host = SsrfValidator::assertSafeHost((string) $creds['host']);
                     $sftp = new SFTP($host, (int) ($creds['port'] ?? 22), 20);
-                    if ($sftp->login((string) ($creds['username'] ?? ''), (string) ($creds['password'] ?? ''))) {
-                        $remoteDir = dirname($remoteObjectPath);
-                        if (! $sftp->is_dir($remoteDir)) {
-                            $sftp->mkdir($remoteDir, -1, true);
-                        }
-                        $sftp->put($remoteObjectPath, $localFilePath, SFTP::SOURCE_LOCAL_FILE, -1, -1, $onBytesUploaded);
-                        $liveUploadSuccess = true;
+                    if (! $sftp->login((string) ($creds['username'] ?? ''), (string) ($creds['password'] ?? ''))) {
+                        throw new \RuntimeException('SFTP login was refused; check the username and password.');
                     }
+
+                    $remoteDir = dirname($remoteObjectPath);
+                    if (! $sftp->is_dir($remoteDir)) {
+                        $sftp->mkdir($remoteDir, -1, true);
+                    }
+                    if (! $sftp->put($remoteObjectPath, $localFilePath, SFTP::SOURCE_LOCAL_FILE, -1, -1, $onBytesUploaded)) {
+                        throw new \RuntimeException("The SFTP server did not accept the file at [{$remoteObjectPath}].");
+                    }
+                    $liveUploadSuccess = true;
                 }
             }
         } catch (\Throwable $e) {
-            Log::warning("Live cloud upload failed for storage [{$storage->name}]: ".$e->getMessage());
-            $storage->update([
-                'health_status' => 'warning',
-                'last_error' => 'Live upload failed: '.$e->getMessage().'. File preserved in local vault mirror.',
-            ]);
+            // A copy left only on this machine is not a backup: it fills the disk and is lost with it.
+            $mirrorDisk->delete($mirrorPath);
 
-            if (($storage->credentials['strict_remote'] ?? false) === true) {
-                throw $e;
-            }
+            throw self::markUnavailable($storage, $e);
         }
 
         $storage->increment('quota_used_bytes', $expectedSize);

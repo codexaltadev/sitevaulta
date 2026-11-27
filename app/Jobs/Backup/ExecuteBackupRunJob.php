@@ -17,6 +17,7 @@ use App\Services\Notifications\WorkspaceAlertDispatcher;
 use App\Services\Security\AuditLogService;
 use App\Services\Settings\SystemSettingsService;
 use App\Services\Storage\StorageAdapterManager;
+use App\Services\Storage\StorageUnavailableException;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldBeUnique;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -118,6 +119,10 @@ class ExecuteBackupRunJob implements ShouldBeUnique, ShouldQueue
             ]);
 
             $progress = new BackupProgressReporter($run);
+
+            // 2b. A storage that will refuse the archive (e.g. Google Drive signed out) fails the run before
+            //     anything is copied from the website.
+            StorageAdapterManager::ensureReadyForUpload($policy->storageConnection);
 
             // 3. Create Ephemeral Staging Directory (/tmp/sitevaulta/run-{uuid})
             $stagingDir = ArchivePackagerService::createEphemeralStagingDir($run->uuid);
@@ -286,7 +291,7 @@ class ExecuteBackupRunJob implements ShouldBeUnique, ShouldQueue
                 $run->update([
                     'status' => BackupRunStatus::Failed,
                     'completed_at' => now()->utc(),
-                    'error_code' => 'BACKUP_EXECUTION_ERROR',
+                    'error_code' => $e instanceof StorageUnavailableException ? 'STORAGE_UNAVAILABLE' : 'BACKUP_EXECUTION_ERROR',
                     'error_message' => $e->getMessage(),
                 ]);
 
