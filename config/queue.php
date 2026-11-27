@@ -40,7 +40,15 @@ return [
             'connection' => env('DB_QUEUE_CONNECTION'),
             'table' => env('DB_QUEUE_TABLE', 'jobs'),
             'queue' => env('DB_QUEUE', 'default'),
-            'retry_after' => (int) env('DB_QUEUE_RETRY_AFTER', 90),
+            /*
+             * This must stay LONGER than the longest job timeout, which is ExecuteBackupRunJob at 7200s.
+             * When it is shorter, a job still working has its reservation expire and another worker picks
+             * the same job up: a backup would then run twice at once, and a scan would fail as "attempted
+             * too many times" the moment it passed the old 90-second default.
+             *
+             * Keep each worker's --timeout below this value too. See deploy/supervisor/sitevaulta.conf.
+             */
+            'retry_after' => (int) env('DB_QUEUE_RETRY_AFTER', 7500),
             'after_commit' => false,
         ],
 
