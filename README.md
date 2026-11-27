@@ -33,16 +33,23 @@ SiteVaulta is a zero-trust, multi-tenant cloud backup and disaster-recovery SaaS
 - **AES-256-GCM Encryption & SHA-256 Integrity (`ArchivePackagerService`)**:
   - Packages extracted files, database SQL dumps, and `manifest.json` into compressed archives with optional military-grade AES-256-GCM encryption and SHA-256 checksum verification.
   - Guarantees ephemeral staging cleanup (`/tmp/sitevaulta/run-{uuid}`) in a `finally` block.
-- **Multi-Cloud Storage Destinations (`StorageAdapterManager`)**:
-  - SiteVaulta Managed Cloud Vault, Amazon S3, Cloudflare R2, Backblaze B2, DigitalOcean Spaces, Wasabi, Custom S3-Compatible Object Storage, and Remote SFTP Storage.
+- **Customer-Owned Storage Destinations (`StorageAdapterManager`)**:
+  - Google Drive, Amazon S3, Cloudflare R2, S3-Compatible object storage (DigitalOcean Spaces, Wasabi, Backblaze B2), and Remote SFTP.
+  - Backups are always the customer's own storage: the archive is streamed straight to it and no copy is kept on the server running SiteVaulta. After uploading, the provider itself is asked whether the object is there with the expected size and checksum, and a backup that cannot be confirmed fails rather than reporting success.
 - **Smart Retention & Safe Pruning (`PruneExpiredBackupsJob`)**:
   - Automatically prunes expired backup chains while protecting active incremental parent dependencies, and purges expired metadata records according to `expired_metadata_retention_days`.
 
 ### 4. Recovery, Verification, Alerts & White-Label Reporting
-- **One-Time Token & Signed URL Downloads (`BackupArtifactDownloadController`)**:
+- **One-Time Token & Signed URL Downloads (`DownloadController`)**:
   - Cryptographically generated single-use download tokens with expiry and audit logging.
-- **Automated Backup Verification & Anomaly Detection (`RunVerificationDrillJob`)**:
-  - Verifies archive integrity, SHA-256 checksums, and flags sudden size anomalies.
+- **Verification at the point of backup & Anomaly Detection (`ExecuteBackupRunJob`)**:
+  - Every run computes a SHA-256 checksum, asks the storage provider to confirm the uploaded object's size and checksum, and flags a sudden change in archive size against the policy's recent history.
+  - A run reports two separate answers that are never merged: `integrity_status` (was the archive confirmed in storage) and `malware_status` (what the security scan found). A verified backup is not described as malware-free, and a backup nobody scanned is never described as clean.
+  - Not yet built: re-checking an existing backup on a schedule. An archive deleted from the customer's storage after it was taken is not currently noticed.
+- **Read-Only Security Scan (`LiveServerFileScanner`, `sitevaulta:scan-websites`)**:
+  - Each website is scanned once a day at an hour its owner picks, and on demand from the Websites page. The scan walks the live server over cPanel UAPI or SFTP and reads its code files, looking for web-shells, obfuscated payloads and executable scripts in upload folders. It only ever lists and reads: nothing on the customer server is created, changed, moved or deleted.
+  - It is bounded (depth, folder and file-count limits, 1 MB per file, generated and vendored folders skipped) and says plainly what those bounds or an error stopped it reaching, so a scan that could not look everywhere finishes with warnings instead of passing as a clean result.
+  - Progress and history live on the Security Scans page: a bar per site being scanned with what it has found so far, then the latest report per website with each finding's severity, confidence, file path and line.
 - **Multi-Channel Alert Dispatcher (`WorkspaceAlertDispatcher`)**:
   - Dispatches Email, Slack, Discord, Telegram, and Signed Webhook notifications while respecting workspace Quiet Hours.
 - **White-Label Client PDF Reports (`ClientReportResource`)**:
