@@ -27,6 +27,13 @@ class PruneExpiredBackupsJob implements ShouldBeUnique, ShouldQueue
      */
     public int $uniqueFor = 3600;
 
+    public function __construct()
+    {
+        // Deleting expired archives means a round trip to the customer's storage per file, so it belongs
+        // with the other slow work rather than in front of a password reset.
+        $this->onQueue((string) config('sitevaulta.queues.backups', 'backups'));
+    }
+
     public function handle(): int
     {
         $prunedCount = 0;

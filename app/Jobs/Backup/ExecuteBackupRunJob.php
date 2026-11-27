@@ -48,9 +48,25 @@ class ExecuteBackupRunJob implements ShouldBeUnique, ShouldQueue
         public ?bool $overrideNotifyOnSuccess = null,
         public ?bool $overrideNotifyOnFailure = null
     ) {
+        $this->onQueue((string) config('sitevaulta.queues.backups', 'backups'));
         $this->tries = (int) SystemSettingsService::get('backup_engine', 'max_retry_attempts', 3);
-        $this->timeout = (int) SystemSettingsService::get('backup_engine', 'job_timeout_seconds', 7200);
+        $this->timeout = self::timeoutWithinReservation(
+            (int) SystemSettingsService::get('backup_engine', 'job_timeout_seconds', 7200)
+        );
         $this->backoff = (int) SystemSettingsService::get('backup_engine', 'retry_backoff_seconds', 60);
+    }
+
+    /**
+     * An admin can raise the backup timeout from the settings page. It must still finish inside the queue's
+     * reservation window, or the job is taken for lost and a second worker runs the same backup alongside
+     * the first, so the setting is capped rather than trusted.
+     */
+    protected static function timeoutWithinReservation(int $requestedSeconds): int
+    {
+        $connection = (string) config('queue.default', 'database');
+        $reservation = (int) config("queue.connections.{$connection}.retry_after", 7500);
+
+        return max(60, min($requestedSeconds, $reservation - 120));
     }
 
     public function uniqueId(): string
