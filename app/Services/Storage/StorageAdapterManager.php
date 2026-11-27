@@ -17,6 +17,8 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\URL;
 use phpseclib3\Net\SFTP;
+use Psr\Http\Message\ResponseInterface;
+use Psr\Http\Message\StreamInterface;
 
 class StorageAdapterManager
 {
@@ -701,13 +703,17 @@ class StorageAdapterManager
     ): array {
         $expectedSize = (int) filesize($localFilePath);
 
-        // Always keep a local vault mirror in storage/app/private/vault-mirror for local/demo verification & instant streaming fallback
         $mirrorDisk = Storage::disk('local');
         $mirrorPath = 'vault-mirror/'.ltrim($remoteObjectPath, '/');
-        $stream = fopen($localFilePath, 'rb');
-        $mirrorDisk->writeStream($mirrorPath, $stream);
-        if (is_resource($stream)) {
-            fclose($stream);
+
+        // The customer's archive is never left on the machine running this application. Only a connection
+        // with no real provider behind it (the demo credentials) has nowhere else to keep it.
+        if (! self::hasLiveRemoteCredentials($storage)) {
+            $stream = fopen($localFilePath, 'rb');
+            $mirrorDisk->writeStream($mirrorPath, $stream);
+            if (is_resource($stream)) {
+                fclose($stream);
+            }
         }
 
         $liveUploadSuccess = false;
@@ -1015,8 +1021,35 @@ class StorageAdapterManager
         );
     }
 
+    /**
+     * Reads the archive back out of the customer's own storage so a download never depends on a copy
+     * being kept on this machine.
+     *
+     * @return resource|null
+     */
     public static function openArtifactReadStream(BackupArtifact $artifact)
     {
+        $storage = $artifact->storageConnection;
+
+        if ($storage && self::hasLiveRemoteCredentials($storage)) {
+            try {
+                $stream = match (true) {
+                    $storage->driver === StorageDriver::GoogleDrive => self::openGoogleDriveReadStream($storage, $artifact),
+                    self::isS3FamilyDriver($storage->driver) => self::openS3ReadStream($storage, $artifact),
+                    $storage->driver === StorageDriver::Sftp => self::openSftpReadStream($storage, $artifact),
+                    default => null,
+                };
+
+                if (is_resource($stream)) {
+                    return $stream;
+                }
+            } catch (\Throwable $e) {
+                Log::warning("Could not read backup archive [{$artifact->remote_path}] from storage [{$storage->name}]: ".$e->getMessage());
+            }
+        }
+
+        // Connections with no remote provider keep their archives here, and so do archives from before
+        // uploads stopped leaving a copy behind.
         $mirrorDisk = Storage::disk('local');
         $mirrorPath = 'vault-mirror/'.ltrim($artifact->remote_path, '/');
 
@@ -1025,6 +1058,64 @@ class StorageAdapterManager
         }
 
         return null;
+    }
+
+    /**
+     * @return resource|null
+     */
+    protected static function openGoogleDriveReadStream(StorageConnection $storage, BackupArtifact $artifact)
+    {
+        $drive = new GoogleDriveService(self::buildGoogleClient($storage));
+        $file = self::findGoogleDriveFile($drive, $storage, $artifact->file_name, $artifact->remote_file_id);
+
+        if ($file === null || $file->getTrashed()) {
+            return null;
+        }
+
+        $response = $drive->files->get($file->getId(), ['alt' => 'media']);
+
+        return $response instanceof ResponseInterface ? $response->getBody()->detach() : null;
+    }
+
+    /**
+     * @return resource|null
+     */
+    protected static function openS3ReadStream(StorageConnection $storage, BackupArtifact $artifact)
+    {
+        $creds = $storage->credentials ?? [];
+        $result = self::buildS3Client($storage)->getObject([
+            'Bucket' => (string) ($creds['bucket'] ?? ''),
+            'Key' => ltrim($artifact->remote_path, '/'),
+        ]);
+
+        $body = $result['Body'] ?? null;
+
+        return $body instanceof StreamInterface ? $body->detach() : null;
+    }
+
+    /**
+     * phpseclib has no read stream, so the archive is staged in a temporary file that is unlinked
+     * immediately: the returned handle keeps reading it, and nothing is left behind afterwards.
+     *
+     * @return resource|null
+     */
+    protected static function openSftpReadStream(StorageConnection $storage, BackupArtifact $artifact)
+    {
+        $sftp = self::assertSftpReachable($storage);
+        $tempPath = tempnam(sys_get_temp_dir(), 'sv_dl_');
+
+        if ($tempPath === false || ! $sftp->get($artifact->remote_path, $tempPath)) {
+            if ($tempPath !== false) {
+                @unlink($tempPath);
+            }
+
+            return null;
+        }
+
+        $handle = fopen($tempPath, 'rb');
+        @unlink($tempPath);
+
+        return $handle === false ? null : $handle;
     }
 
     /**

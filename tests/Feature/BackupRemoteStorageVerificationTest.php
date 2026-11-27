@@ -39,6 +39,8 @@ class BackupRemoteStorageVerificationTest extends TestCase
 
     private const ARCHIVE_ID = 'drive-file-1';
 
+    private const ARCHIVE_BYTES = 'the bytes Google Drive is holding';
+
     /** @var list<string> */
     private array $driveCalls = [];
 
@@ -111,6 +113,48 @@ class BackupRemoteStorageVerificationTest extends TestCase
 
         $this->assertFalse($result['ok']);
         $this->assertSame('the archive is in the Google Drive trash.', $result['reason']);
+    }
+
+    public function test_a_backup_to_a_real_provider_leaves_no_copy_on_this_machine(): void
+    {
+        [$storage, $localPath, $contents] = $this->storageAndArchive();
+        $this->fakeDrive(['size' => (string) strlen($contents), 'md5Checksum' => md5($contents)]);
+
+        $this->uploadArchive($storage, $localPath);
+
+        $this->assertSame(
+            [],
+            Storage::disk('local')->allFiles('vault-mirror'),
+            'The server running this application must not hold the customer archive.'
+        );
+    }
+
+    public function test_a_download_reads_the_archive_back_out_of_google_drive(): void
+    {
+        [$storage] = $this->storageAndArchive();
+        $this->fakeDrive([
+            'size' => (string) strlen(self::ARCHIVE_BYTES),
+            'md5Checksum' => md5(self::ARCHIVE_BYTES),
+        ]);
+
+        $artifact = BackupArtifact::create([
+            'workspace_id' => $storage->workspace_id,
+            'backup_run_id' => BackupRun::factory()->create()->id,
+            'storage_connection_id' => $storage->id,
+            'remote_path' => 'sitevaulta-backups/acme/site.test/chain-1/archive.zip',
+            'remote_file_id' => self::ARCHIVE_ID,
+            'file_name' => 'archive.zip',
+            'size_bytes' => strlen(self::ARCHIVE_BYTES),
+            'sha256_checksum' => hash('sha256', self::ARCHIVE_BYTES),
+            'verification_status' => 'verified',
+        ]);
+
+        $stream = StorageAdapterManager::openArtifactReadStream($artifact);
+
+        $this->assertIsResource($stream, 'A download must be servable with no local copy at all.');
+        $this->assertSame(self::ARCHIVE_BYTES, stream_get_contents($stream));
+        fclose($stream);
+        $this->assertSame([], Storage::disk('local')->allFiles('vault-mirror'));
     }
 
     public function test_a_backup_google_drive_cannot_confirm_fails_instead_of_completing(): void
@@ -313,6 +357,11 @@ class BackupRemoteStorageVerificationTest extends TestCase
 
             // The archive Drive is holding, asked for by the id handed back at upload.
             if ($url === 'https://www.googleapis.com/drive/v3/files/'.self::ARCHIVE_ID) {
+                // Downloading its contents rather than its metadata.
+                if (str_contains((string) $request->getUri()->getQuery(), 'alt=media')) {
+                    return Create::promiseFor(new Response(200, ['Content-Type' => 'application/zip'], self::ARCHIVE_BYTES));
+                }
+
                 if ($method === 'DELETE') {
                     return $this->deleteAnswersWith === 204
                         ? $this->driveJson([], 204)
