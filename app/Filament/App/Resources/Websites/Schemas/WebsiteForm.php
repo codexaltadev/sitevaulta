@@ -14,6 +14,7 @@ use Filament\Forms\Components\TextInput;
 use Filament\Forms\Components\Toggle;
 use Filament\Schemas\Components\Grid;
 use Filament\Schemas\Components\Section;
+use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Schema;
 use Illuminate\Support\HtmlString;
 
@@ -131,12 +132,30 @@ class WebsiteForm
                                             ->default(true)
                                             ->onColor('success'),
 
+                                        Toggle::make('security_scan_enabled')
+                                            ->label('🛡️ Scan this website for malware & web-shells once a day')
+                                            ->helperText('100% Read-Only: the scan only reads. It never deletes, changes or quarantines anything on your server. Backups do not repeat this scan, so a site backed up every hour is still only scanned once a day.')
+                                            ->default(true)
+                                            ->onColor('success')
+                                            ->live()
+                                            ->columnSpanFull(),
+
+                                        Select::make('security_scan_hour')
+                                            ->label('Hour of the day to scan')
+                                            ->helperText('Your workspace timezone. Pick a quiet hour: the scan reads every code file on the site.')
+                                            ->options(collect(range(0, 23))->mapWithKeys(fn (int $hour): array => [
+                                                $hour => sprintf('%02d:00', $hour),
+                                            ])->all())
+                                            ->default(3)
+                                            ->selectablePlaceholder(false)
+                                            ->visible(fn (Get $get): bool => (bool) $get('security_scan_enabled')),
+
                                         Toggle::make('notify_on_malware_detected')
-                                            ->label('🛡️ Send Read-Only Security Alert When Malware / Web-Shell / Exposed File is Detected')
-                                            ->helperText('100% Read-Only Guarantee: Only reports exact suspicious file path(s) to your email. SiteVaulta NEVER deletes or modifies any file on your live server.')
+                                            ->label('Email me when the scan finds malware, a web-shell or an exposed file')
+                                            ->helperText('The alert names the exact file path(s) found, so you know where to look.')
                                             ->default(true)
                                             ->onColor('warning')
-                                            ->columnSpanFull(),
+                                            ->visible(fn (Get $get): bool => (bool) $get('security_scan_enabled')),
 
                                         Toggle::make('notify_on_ssl_expiry')
                                             ->label('🔒 Send SSL Certificate Expiry Auto-Reminder')

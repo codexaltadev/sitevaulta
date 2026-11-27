@@ -9,7 +9,6 @@ use App\Models\BackupChain;
 use App\Models\BackupPolicy;
 use App\Models\BackupRun;
 use App\Services\Backup\ArchivePackagerService;
-use App\Services\Backup\BackupMalwareScanner;
 use App\Services\Backup\BackupProgressReporter;
 use App\Services\Backup\ServerProfileCollector;
 use App\Services\Billing\EntitlementService;
@@ -150,26 +149,17 @@ class ExecuteBackupRunJob implements ShouldBeUnique, ShouldQueue
             );
             file_put_contents($stagingDir.'/server-profile.json', json_encode($serverProfile, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
 
-            // 4c. Scan the files that were just pulled, while they are still readable, so the customer learns
-            //     their backup holds a web-shell. This never blocks the backup unless the policy says so.
-            $scanner = app(BackupMalwareScanner::class);
-
-            if ($scanner->appliesTo($policy)) {
-                $progress->enterStage(BackupRunStatus::Scanning);
-            }
-
-            $scan = $scanner->scanStagedBackup($policy, $stagingDir);
+            // 4c. A backup does not scan the site. The website is scanned on its own daily schedule, and the
+            //     run reports what that scan found, with where, so an hourly backup costs nothing extra and
+            //     "Verified" still never reads as "malware-free".
+            $scan = $policy->website->latestScanForBackup();
             $warnings = $scan['warnings'];
 
             $run->update([
                 'malware_status' => $scan['status'],
                 'malware_findings' => $scan['findings'] ?: null,
-                'malware_scanned_at' => $scan['status'] === BackupMalwareScanner::NOT_SCANNED ? null : now()->utc(),
+                'malware_scanned_at' => $scan['status'] === 'not_scanned' ? null : $policy->website->last_security_scan_at,
             ]);
-
-            if ($scan['status'] === BackupMalwareScanner::INFECTED && $policy->fail_on_malware_found) {
-                throw new \RuntimeException('Malware was found in these files and this policy is set to stop when that happens. '.$scan['warnings'][0]);
-            }
 
             // 5. Package, Compress, Encrypt (AES-256-GCM) & Compute SHA-256 Checksum
             $progress->enterStage(BackupRunStatus::Packaging, attributes: [

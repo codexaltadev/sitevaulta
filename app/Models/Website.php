@@ -49,6 +49,8 @@ class Website extends Model
         'last_ssl_expiry_notified_at',
         'last_downtime_notified_at',
         'security_scan_status',
+        'security_scan_enabled',
+        'security_scan_hour',
         'security_threats_count',
         'security_scan_report',
         'last_security_scan_at',
@@ -69,10 +71,90 @@ class Website extends Model
             'ssl_expiry_warning_days' => 'integer',
             'last_ssl_expiry_notified_at' => 'datetime',
             'last_downtime_notified_at' => 'datetime',
+            'security_scan_enabled' => 'boolean',
+            'security_scan_hour' => 'integer',
             'security_threats_count' => 'integer',
             'security_scan_report' => 'array',
             'last_security_scan_at' => 'datetime',
         ];
+    }
+
+    /**
+     * How long a scan's answer is still worth repeating on a new backup. Past this, the backup says
+     * "not scanned" rather than quoting a result that may no longer describe the site.
+     */
+    public const SCAN_RESULT_VALID_DAYS = 7;
+
+    /**
+     * What this website's latest scan means for a backup taken now. A backup never re-scans the site: it
+     * reports the last scan and when it was taken, and says nothing at all when there is no recent one.
+     *
+     * @return array{status: string, findings: array<int, array<string, mixed>>, warnings: list<string>}
+     */
+    public function latestScanForBackup(): array
+    {
+        $scannedAt = $this->last_security_scan_at;
+
+        if (! $scannedAt || $scannedAt->lt(now()->subDays(self::SCAN_RESULT_VALID_DAYS))) {
+            return ['status' => 'not_scanned', 'findings' => [], 'warnings' => []];
+        }
+
+        $findings = (array) (($this->security_scan_report ?? [])['findings'] ?? []);
+        $serious = (int) ($this->security_threats_count ?? 0);
+        $when = $scannedAt->diffForHumans();
+
+        if ($this->security_scan_status === 'infected' || $serious > 0) {
+            return [
+                'status' => 'infected',
+                'findings' => $findings,
+                'warnings' => [sprintf(
+                    'The security scan %s flagged %d high-risk %s on this site: %s. The backup was still taken, so you have a copy, but the site needs looking at.',
+                    $when,
+                    $serious,
+                    $serious === 1 ? 'file' : 'files',
+                    $this->scanFindingLocations($findings) ?: 'see the website\'s security report',
+                )],
+            ];
+        }
+
+        if ($this->security_scan_status === 'warning' || $findings !== []) {
+            return [
+                'status' => 'suspicious',
+                'findings' => $findings,
+                'warnings' => [sprintf(
+                    'The security scan %s flagged %d %s worth reviewing on this site: %s. These are patterns that are often harmless, not confirmed infections.',
+                    $when,
+                    count($findings),
+                    count($findings) === 1 ? 'file' : 'files',
+                    $this->scanFindingLocations($findings) ?: 'see the website\'s security report',
+                )],
+            ];
+        }
+
+        return ['status' => 'clean', 'findings' => [], 'warnings' => []];
+    }
+
+    /**
+     * The file paths a scan flagged, so a warning says where the problem is and not just that there is one.
+     *
+     * @param  array<int, array<string, mixed>>  $findings
+     */
+    public function scanFindingLocations(array $findings, int $limit = 3): string
+    {
+        $locations = collect($findings)
+            ->pluck('location')
+            ->filter()
+            ->unique()
+            ->values();
+
+        if ($locations->isEmpty()) {
+            return '';
+        }
+
+        $shown = $locations->take($limit)->implode(', ');
+        $remaining = $locations->count() - $limit;
+
+        return $remaining > 0 ? $shown." and {$remaining} more" : $shown;
     }
 
     protected static function booted(): void

@@ -253,19 +253,6 @@ class BackupPolicyForm
                                             ->visible(fn (Get $get): bool => (bool) $get('enable_encryption'))
                                             ->columnSpanFull(),
 
-                                        Toggle::make('scan_for_malware')
-                                            ->label('Scan the files for malware before packaging')
-                                            ->helperText('Reads the files this backup just pulled and looks for web-shells and known malware patterns. It only reads, and never changes anything on your server. A finding is reported on the run; it does not stop the backup.')
-                                            ->default(true)
-                                            ->visible(fn (Get $get): bool => $get('scope') !== BackupScope::DatabaseOnly->value)
-                                            ->live(),
-
-                                        Toggle::make('fail_on_malware_found')
-                                            ->label('Stop the backup if a high-risk file is found')
-                                            ->helperText('Off by default: a backup of an already-infected site is still worth keeping. Turn this on only if you would rather have no backup than one containing the threat.')
-                                            ->default(false)
-                                            ->visible(fn (Get $get): bool => (bool) $get('scan_for_malware') && $get('scope') !== BackupScope::DatabaseOnly->value),
-
                                         TagsInput::make('exclude_paths')
                                             ->label('Excluded Directories & Glob Patterns')
                                             ->helperText('Directories or file patterns to skip during backup (e.g., node_modules, cache, temp, vendor).')

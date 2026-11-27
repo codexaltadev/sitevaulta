@@ -423,8 +423,8 @@ class ServerConnectorManager
             $rawSizeBytes += $fileStats['raw_bytes'];
             $manifest = array_merge($manifest, $fileStats['manifest']);
 
-            // The malware scan of these staged files is the backup run's own step (BackupMalwareScanner), so
-            // that its result is recorded on the run and a scan that fails is reported instead of swallowed.
+            // The malware scan is the website's own daily job (sitevaulta:scan-websites), not something every
+            // backup repeats: backups can run hourly, and re-reading every file that often is wasted work.
         }
 
         // Write manifest.json into staging directory

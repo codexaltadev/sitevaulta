@@ -17,6 +17,9 @@ Schedule::command('sitevaulta:check-websites-uptime')->everyFiveMinutes()->witho
 Schedule::command('sitevaulta:check-monitors')->everyMinute()->withoutOverlapping(10);
 Schedule::command('sitevaulta:prune-monitor-data')->dailyAt('03:15')->withoutOverlapping();
 Schedule::command('sitevaulta:reverify-domains')->everySixHours()->withoutOverlapping();
+// Hourly, so each website is picked up in the hour its owner chose, in their own timezone. The command
+// itself decides which are due, and scans at most once a day per website.
+Schedule::command('sitevaulta:scan-websites')->hourly()->withoutOverlapping();
 Schedule::command('sitevaulta:send-monthly-uptime-reports')->monthlyOn(1, '06:00')->withoutOverlapping();
 Schedule::command('sitevaulta:check-probe-locations')->everyMinute()->withoutOverlapping();
 Schedule::command('sitevaulta:check-queue-health')->everyFiveMinutes()->withoutOverlapping();
