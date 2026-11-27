@@ -247,7 +247,14 @@ class BackupPolicyForm
 
                                         TextInput::make('encryption_passphrase')
                                             ->label('Archive Encryption Passphrase')
-                                            ->helperText('Secret password used to lock your backup. ⚠️ WARNING: If you forget this passphrase, the file cannot be decrypted by anyone!')
+                                            ->helperText(new HtmlString(
+                                                '<strong>Write this down somewhere safe.</strong> Your archives are standard AES-256 ZIP files '
+                                                .'locked with it, so with this passphrase you can open any of them yourself with 7-Zip or WinRAR, '
+                                                .'without SiteVaulta.<br>'
+                                                .'SiteVaulta also keeps a copy of it, encrypted on the server, because scheduled backups and '
+                                                .'one-click restore cannot work without it. That means SiteVaulta can decrypt these archives too. '
+                                                .'If you would rather no one but you could, leave encryption off here and encrypt at the source instead.'
+                                            ))
                                             ->password()
                                             ->revealable()
                                             ->visible(fn (Get $get): bool => (bool) $get('enable_encryption'))
