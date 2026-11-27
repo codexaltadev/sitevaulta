@@ -32,7 +32,12 @@ class SecurityScans extends Page
 
     protected string $view = 'filament.app.pages.security-scans';
 
-    private const HISTORY_LIMIT = 12;
+    /**
+     * Held for the duration of one render: the list and the counts above it are the same query.
+     *
+     * @var Collection<int, Website>|null
+     */
+    private ?Collection $websiteReports = null;
 
     public static function getNavigationBadge(): ?string
     {
@@ -88,51 +93,56 @@ class SecurityScans extends Page
     }
 
     /**
-     * The newest finished scan per website, which is the report worth showing.
-     *
-     * @return Collection<int, WebsiteScan>
-     */
-    public function latestReportPerWebsite(): Collection
-    {
-        return $this->finishedScans()->unique('website_id')->values();
-    }
-
-    /**
-     * @return Collection<int, WebsiteScan>
-     */
-    public function finishedScans(): Collection
-    {
-        $workspace = Filament::getTenant();
-
-        if (! $workspace instanceof Workspace) {
-            return collect();
-        }
-
-        return WebsiteScan::with('website')
-            ->where('workspace_id', $workspace->id)
-            ->whereNotIn('status', [WebsiteScan::STATUS_QUEUED, WebsiteScan::STATUS_RUNNING])
-            ->latest('id')
-            ->limit(self::HISTORY_LIMIT)
-            ->get();
-    }
-
-    /**
-     * Websites whose daily scan is switched on, with when each was last looked at.
+     * Every website with its latest finished scan, worst first, so a workspace holding dozens of sites
+     * shows the ones needing attention at the top. Sites never scanned are listed too, as themselves.
      *
      * @return Collection<int, Website>
      */
-    public function scannedWebsites(): Collection
+    public function websiteReports(): Collection
     {
+        if ($this->websiteReports !== null) {
+            return $this->websiteReports;
+        }
+
         $workspace = Filament::getTenant();
 
         if (! $workspace instanceof Workspace) {
-            return collect();
+            return $this->websiteReports = collect();
         }
 
-        return Website::query()
+        return $this->websiteReports = Website::query()
+            ->with('latestFinishedScan')
             ->where('workspace_id', $workspace->id)
             ->where('status', 'active')
-            ->orderBy('domain')
-            ->get();
+            ->get()
+            ->sortBy([
+                fn (Website $a, Website $b): int => $a->scanAttentionRank() <=> $b->scanAttentionRank(),
+                fn (Website $a, Website $b): int => strcmp((string) $a->domain, (string) $b->domain),
+            ])
+            ->values();
+    }
+
+    /**
+     * Counts for the strip above the list, so the state of a whole portfolio reads at a glance.
+     *
+     * @return array{threats: int, attention: int, clean: int, never: int, failed: int}
+     */
+    public function portfolioSummary(): array
+    {
+        $summary = ['threats' => 0, 'attention' => 0, 'clean' => 0, 'never' => 0, 'failed' => 0];
+
+        foreach ($this->websiteReports() as $website) {
+            $key = match ($website->scanAttentionRank()) {
+                0 => 'threats',
+                1 => 'failed',
+                2 => 'attention',
+                3 => 'never',
+                default => 'clean',
+            };
+
+            $summary[$key]++;
+        }
+
+        return $summary;
     }
 }

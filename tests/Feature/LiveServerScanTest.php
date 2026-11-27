@@ -9,6 +9,7 @@ use App\Models\Website;
 use App\Models\WebsiteScan;
 use App\Services\Security\LiveServerFileScanner;
 use App\Services\Security\ScanProgressReporter;
+use Filament\Facades\Filament;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Queue;
 use Tests\TestCase;
@@ -409,7 +410,118 @@ class LiveServerScanTest extends TestCase
             ->assertOk()
             ->assertSee('30%')
             ->assertSee('2')
-            ->assertSee('high-risk found so far');
+            ->assertSee('high-risk so far');
+    }
+
+    public function test_websites_needing_attention_are_listed_before_the_quiet_ones(): void
+    {
+        $workspace = Website::factory()->verified()->create(['domain' => 'clean.test'])->workspace;
+        $clean = Website::query()->where('domain', 'clean.test')->sole();
+        $threat = Website::factory()->verified()->create(['workspace_id' => $workspace->id, 'domain' => 'hacked.test']);
+        $never = Website::factory()->verified()->create(['workspace_id' => $workspace->id, 'domain' => 'unscanned.test']);
+
+        $this->finishedScanFor($clean, critical: 0);
+        $this->finishedScanFor($threat, critical: 3);
+
+        $user = User::factory()->create();
+        $workspace->members()->attach($user->id, ['role' => 'owner']);
+        $this->actingAs($user);
+        Filament::setTenant($workspace);
+
+        $order = app(SecurityScans::class)->websiteReports()->pluck('domain')->all();
+
+        // Threats first, then the unknown, and a site confirmed clean last: never having looked is a
+        // weaker answer than having looked and found nothing.
+        $this->assertSame(['hacked.test', 'unscanned.test', 'clean.test'], $order);
+        $this->assertSame(0, $threat->fresh()->scanAttentionRank());
+        $this->assertSame(3, $never->fresh()->scanAttentionRank());
+    }
+
+    public function test_the_strip_above_the_list_counts_the_whole_portfolio(): void
+    {
+        $workspace = Website::factory()->verified()->create(['domain' => 'a.test'])->workspace;
+        $a = Website::query()->where('domain', 'a.test')->sole();
+        $b = Website::factory()->verified()->create(['workspace_id' => $workspace->id, 'domain' => 'b.test']);
+        Website::factory()->verified()->create(['workspace_id' => $workspace->id, 'domain' => 'c.test']);
+
+        $this->finishedScanFor($a, critical: 2);
+        $this->finishedScanFor($b, critical: 0);
+
+        $user = User::factory()->create();
+        $workspace->members()->attach($user->id, ['role' => 'owner']);
+        $this->actingAs($user);
+        Filament::setTenant($workspace);
+
+        $summary = app(SecurityScans::class)->portfolioSummary();
+
+        $this->assertSame(1, $summary['threats']);
+        $this->assertSame(1, $summary['clean']);
+        $this->assertSame(1, $summary['never']);
+    }
+
+    public function test_every_website_gets_its_own_collapsed_report_row(): void
+    {
+        $workspace = Website::factory()->verified()->create(['domain' => 'one.test'])->workspace;
+        $first = Website::query()->where('domain', 'one.test')->sole();
+        $second = Website::factory()->verified()->create(['workspace_id' => $workspace->id, 'domain' => 'two.test']);
+
+        $this->finishedScanFor($first, critical: 1);
+        $this->finishedScanFor($second, critical: 0);
+
+        $user = User::factory()->create();
+        $workspace->members()->attach($user->id, ['role' => 'owner']);
+
+        $response = $this->actingAs($user)->get(SecurityScans::getUrl(tenant: $workspace));
+
+        $response->assertOk()
+            ->assertSee('Reports (2 websites)')
+            ->assertSee('one.test')
+            ->assertSee('two.test')
+            ->assertSee('with threats')
+            ->assertSee('nothing found');
+
+        // Two accordion rows, and with more than one website none is forced open.
+        $this->assertSame(2, substr_count($response->getContent(), 'class="sv-scan-acc"'));
+    }
+
+    public function test_a_never_scanned_website_still_appears_with_what_to_do(): void
+    {
+        $website = Website::factory()->verified()->create(['security_scan_enabled' => true, 'security_scan_hour' => 4]);
+        $user = User::factory()->create();
+        $website->workspace->members()->attach($user->id, ['role' => 'owner']);
+
+        $this->actingAs($user)
+            ->get(SecurityScans::getUrl(tenant: $website->workspace))
+            ->assertOk()
+            ->assertSee('Never scanned')
+            ->assertSee('has not been scanned yet')
+            ->assertSee('04:00');
+    }
+
+    /**
+     * A finished scan attached to a website, as the reports list reads them.
+     */
+    private function finishedScanFor(Website $website, int $critical): WebsiteScan
+    {
+        return WebsiteScan::create([
+            'workspace_id' => $website->workspace_id,
+            'website_id' => $website->id,
+            'trigger_type' => 'manual',
+            'status' => WebsiteScan::STATUS_COMPLETED,
+            'critical_count' => $critical,
+            'files_read' => 50,
+            'files_seen' => 200,
+            'dirs_listed' => 10,
+            'findings' => $critical > 0 ? [[
+                'severity' => 'CRITICAL',
+                'label' => 'Obfuscated eval(base64_decode) Payload',
+                'location' => '/home/site/public_html/shell.php',
+                'line' => 16,
+            ]] : null,
+            'started_at' => now()->subMinutes(2),
+            'completed_at' => now(),
+            'duration_seconds' => 120,
+        ]);
     }
 
     /**

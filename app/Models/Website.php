@@ -290,6 +290,39 @@ class Website extends Model
         return $this->hasOne(BackupRun::class)->latestOfMany();
     }
 
+    public function scans(): HasMany
+    {
+        return $this->hasMany(WebsiteScan::class);
+    }
+
+    /**
+     * The most recent scan that actually finished, which is the one worth reporting. Loaded as a relation
+     * so a workspace with many websites costs one extra query rather than one per site.
+     */
+    public function latestFinishedScan(): HasOne
+    {
+        return $this->hasOne(WebsiteScan::class)
+            ->whereNotIn('status', [WebsiteScan::STATUS_QUEUED, WebsiteScan::STATUS_RUNNING])
+            ->latestOfMany();
+    }
+
+    /**
+     * How urgently this website needs attention, lowest first, so an agency with many sites sees the ones
+     * with threats at the top instead of hunting for them.
+     */
+    public function scanAttentionRank(): int
+    {
+        $scan = $this->latestFinishedScan;
+
+        return match (true) {
+            $scan === null => 3,
+            $scan->status === WebsiteScan::STATUS_FAILED => 1,
+            $scan->critical_count > 0 => 0,
+            $scan->warnings_count > 0 || $scan->incomplete_reasons !== null => 2,
+            default => 4,
+        };
+    }
+
     public function isVerified(): bool
     {
         return $this->verifiedDomain?->isVerified() ?? false;
