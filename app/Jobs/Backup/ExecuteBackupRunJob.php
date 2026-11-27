@@ -189,24 +189,30 @@ class ExecuteBackupRunJob implements ShouldBeUnique, ShouldQueue
                 $package['file_name']
             );
 
-            StorageAdapterManager::uploadArtifactFile(
+            $upload = StorageAdapterManager::uploadArtifactFile(
                 storage: $policy->storageConnection,
                 localFilePath: $package['local_path'],
                 remoteObjectPath: $remotePath,
                 onBytesUploaded: fn (int $bytesUploaded) => $progress->reportDone($bytesUploaded)
             );
 
-            // 7. Remote Object Existence & Size Integrity Verification
+            // 7. Ask the storage itself whether the archive arrived whole, rather than trusting the upload call
             $progress->enterStage(BackupRunStatus::Verifying);
 
-            $verified = StorageAdapterManager::verifyRemoteArtifact(
+            if ($package['size_bytes'] <= 0) {
+                throw new \RuntimeException('The packaged archive is empty, so this backup holds nothing.');
+            }
+
+            $verification = StorageAdapterManager::verifyRemoteArtifact(
                 storage: $policy->storageConnection,
                 remoteObjectPath: $remotePath,
-                expectedSizeBytes: $package['size_bytes']
+                expectedSizeBytes: $package['size_bytes'],
+                remoteFileId: $upload['remote_file_id'],
+                expectedChecksum: $upload['local_md5']
             );
 
-            if (! $verified || $package['size_bytes'] <= 0) {
-                throw new \RuntimeException('Backup artifact integrity verification failed on remote storage.');
+            if (! $verification['ok']) {
+                throw new \RuntimeException("The backup could not be verified in storage: {$verification['reason']}");
             }
 
             BackupArtifact::create([
@@ -215,9 +221,11 @@ class ExecuteBackupRunJob implements ShouldBeUnique, ShouldQueue
                 'storage_connection_id' => $policy->storageConnection->id,
                 'artifact_type' => 'combined_archive',
                 'remote_path' => $remotePath,
+                'remote_file_id' => $upload['remote_file_id'],
                 'file_name' => $package['file_name'],
                 'size_bytes' => $package['size_bytes'],
                 'sha256_checksum' => $package['sha256_checksum'],
+                'remote_checksum' => $verification['remote_checksum'],
                 'compression_algo' => $package['compression_algo'],
                 'is_encrypted' => $package['is_encrypted'],
                 'encryption_iv' => $package['encryption_iv'],

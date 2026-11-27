@@ -5,6 +5,7 @@ namespace App\Jobs\Backup;
 use App\Enums\BackupRunStatus;
 use App\Models\BackupChain;
 use App\Models\BackupRun;
+use App\Services\Notifications\WorkspaceAlertDispatcher;
 use App\Services\Security\AuditLogService;
 use App\Services\Storage\StorageAdapterManager;
 use Illuminate\Bus\Queueable;
@@ -69,14 +70,53 @@ class PruneExpiredBackupsJob implements ShouldBeUnique, ShouldQueue
             }
 
             // Safe to prune entire expired chain
+            $failures = [];
+
             foreach ($unprunedRuns as $run) {
+                $runFullyDeleted = true;
+
                 foreach ($run->artifacts as $artifact) {
-                    StorageAdapterManager::deleteArtifactFromStorage($artifact);
-                    $artifact->update(['verification_status' => 'deleted']);
+                    $result = StorageAdapterManager::deleteArtifactFromStorage($artifact);
+
+                    if (! $result['deleted']) {
+                        // The file is still in the customer's storage, so the record has to stay and be retried.
+                        $runFullyDeleted = false;
+                        $failures[] = "{$artifact->file_name}: {$result['reason']}";
+                        $artifact->update([
+                            'verification_status' => 'deletion_failed',
+                            'deletion_error' => $result['reason'],
+                        ]);
+
+                        continue;
+                    }
+
+                    $artifact->update(['verification_status' => 'deleted', 'deletion_error' => null]);
+                }
+
+                if (! $runFullyDeleted) {
+                    continue;
                 }
 
                 $run->update(['is_pruned' => true]);
                 $prunedCount++;
+            }
+
+            if ($failures !== []) {
+                AuditLogService::log(
+                    event: 'backup.chain.prune_failed',
+                    auditable: $chain,
+                    metadata: ['failures' => $failures],
+                    workspaceId: $chain->workspace_id
+                );
+
+                WorkspaceAlertDispatcher::sendDatabaseNotificationToWorkspace(
+                    workspace: $chain->workspace,
+                    title: 'Expired backups could not be deleted from your storage',
+                    body: 'They still take up space and will be retried: '.implode('; ', $failures),
+                    status: 'warning'
+                );
+
+                continue;
             }
 
             $chain->update(['status' => 'expired']);

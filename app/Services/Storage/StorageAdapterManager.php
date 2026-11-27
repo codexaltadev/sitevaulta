@@ -104,12 +104,17 @@ class StorageAdapterManager
      */
     public static function ensureReadyForUpload(StorageConnection $storage): void
     {
-        if ($storage->driver !== StorageDriver::GoogleDrive || ! self::hasLiveGoogleDriveCredentials($storage)) {
+        if (! self::hasLiveRemoteCredentials($storage)) {
             return;
         }
 
         try {
-            self::buildGoogleClient($storage);
+            match (true) {
+                $storage->driver === StorageDriver::GoogleDrive => self::buildGoogleClient($storage),
+                self::isS3FamilyDriver($storage->driver) => self::assertS3BucketReachable($storage),
+                $storage->driver === StorageDriver::Sftp => self::assertSftpReachable($storage),
+                default => null,
+            };
         } catch (\Throwable $e) {
             throw self::markUnavailable($storage, $e);
         }
@@ -117,6 +122,25 @@ class StorageAdapterManager
         if ($storage->health_status === 'error') {
             $storage->update(['health_status' => 'healthy', 'last_error' => null, 'last_verified_at' => now()->utc()]);
         }
+    }
+
+    /**
+     * True when this storage is configured to reach a real provider, as opposed to the seeded demo and
+     * placeholder credentials whose archives only ever reach the local vault mirror.
+     */
+    public static function hasLiveRemoteCredentials(StorageConnection $storage): bool
+    {
+        return match (true) {
+            $storage->driver === StorageDriver::GoogleDrive => self::hasLiveGoogleDriveCredentials($storage),
+            self::isS3FamilyDriver($storage->driver) => self::hasLiveS3Credentials($storage),
+            $storage->driver === StorageDriver::Sftp => self::hasLiveSftpCredentials($storage),
+            default => false,
+        };
+    }
+
+    protected static function isS3FamilyDriver(?StorageDriver $driver): bool
+    {
+        return in_array($driver, [StorageDriver::S3, StorageDriver::CloudflareR2, StorageDriver::S3Compatible], true);
     }
 
     protected static function hasLiveGoogleDriveCredentials(StorageConnection $storage): bool
@@ -131,6 +155,42 @@ class StorageAdapterManager
             && trim((string) ($creds['client_secret'] ?? '')) !== ''
             && trim((string) ($creds['refresh_token'] ?? '')) !== ''
             && ! self::isDemoGoogleDriveCredentials($creds);
+    }
+
+    protected static function hasLiveS3Credentials(StorageConnection $storage): bool
+    {
+        $creds = $storage->credentials ?? [];
+
+        return trim((string) ($creds['bucket'] ?? '')) !== ''
+            && trim((string) ($creds['access_key_id'] ?? '')) !== ''
+            && ! str_contains((string) ($creds['access_key_id'] ?? ''), 'placeholder');
+    }
+
+    protected static function hasLiveSftpCredentials(StorageConnection $storage): bool
+    {
+        $creds = $storage->credentials ?? [];
+
+        return trim((string) ($creds['host'] ?? '')) !== ''
+            && ! str_contains((string) ($creds['host'] ?? ''), 'example.com');
+    }
+
+    protected static function assertS3BucketReachable(StorageConnection $storage): void
+    {
+        $creds = $storage->credentials ?? [];
+        self::buildS3Client($storage)->headBucket(['Bucket' => (string) $creds['bucket']]);
+    }
+
+    protected static function assertSftpReachable(StorageConnection $storage): SFTP
+    {
+        $creds = $storage->credentials ?? [];
+        $host = SsrfValidator::assertSafeHost((string) ($creds['host'] ?? ''));
+        $sftp = new SFTP($host, (int) ($creds['port'] ?? 22), 20);
+
+        if (! $sftp->login((string) ($creds['username'] ?? ''), (string) ($creds['password'] ?? ''))) {
+            throw new \RuntimeException('SFTP login was refused; check the username and password.');
+        }
+
+        return $sftp;
     }
 
     /**
@@ -651,6 +711,7 @@ class StorageAdapterManager
         }
 
         $liveUploadSuccess = false;
+        $remoteFileId = null;
 
         // Attempt live provider upload when real credentials are configured
         try {
@@ -663,7 +724,7 @@ class StorageAdapterManager
                     $drive = new GoogleDriveService($client);
                     $parentFolderId = self::resolveGoogleDriveFolderId($drive, $targetFolder);
 
-                    self::uploadToGoogleDrive(
+                    $remoteFileId = self::uploadToGoogleDrive(
                         drive: $drive,
                         client: $client,
                         localFilePath: $localFilePath,
@@ -671,11 +732,17 @@ class StorageAdapterManager
                         parentFolderId: $parentFolderId,
                         onBytesUploaded: $onBytesUploaded
                     );
+
+                    // Without the id Drive gives back, the archive cannot be found again to verify, restore or delete.
+                    if (trim((string) $remoteFileId) === '') {
+                        throw new \RuntimeException('Google Drive accepted the upload but returned no file id, so the archive cannot be verified.');
+                    }
+
                     $liveUploadSuccess = true;
                 }
-            } elseif (in_array($storage->driver, [StorageDriver::S3, StorageDriver::CloudflareR2, StorageDriver::S3Compatible], true)) {
+            } elseif (self::isS3FamilyDriver($storage->driver)) {
                 $creds = $storage->credentials ?? [];
-                if (! empty($creds['bucket']) && ! empty($creds['access_key_id']) && ! str_contains((string) $creds['access_key_id'], 'placeholder')) {
+                if (self::hasLiveS3Credentials($storage)) {
                     $client = self::buildS3Client($storage);
                     $bodyStream = fopen($localFilePath, 'rb');
                     $client->putObject([
@@ -692,13 +759,8 @@ class StorageAdapterManager
                     $liveUploadSuccess = true;
                 }
             } elseif ($storage->driver === StorageDriver::Sftp) {
-                $creds = $storage->credentials ?? [];
-                if (! empty($creds['host']) && ! str_contains((string) $creds['host'], 'example.com')) {
-                    $host = SsrfValidator::assertSafeHost((string) $creds['host']);
-                    $sftp = new SFTP($host, (int) ($creds['port'] ?? 22), 20);
-                    if (! $sftp->login((string) ($creds['username'] ?? ''), (string) ($creds['password'] ?? ''))) {
-                        throw new \RuntimeException('SFTP login was refused; check the username and password.');
-                    }
+                if (self::hasLiveSftpCredentials($storage)) {
+                    $sftp = self::assertSftpReachable($storage);
 
                     $remoteDir = dirname($remoteObjectPath);
                     if (! $sftp->is_dir($remoteDir)) {
@@ -730,22 +792,197 @@ class StorageAdapterManager
             'uploaded' => true,
             'size_bytes' => $expectedSize,
             'remote_path' => $remoteObjectPath,
+            'remote_file_id' => $remoteFileId,
+            // Providers report an MD5 for the stored object, so keep the local one to compare against.
+            'local_md5' => $liveUploadSuccess ? (md5_file($localFilePath) ?: null) : null,
         ];
     }
 
+    /**
+     * Confirms the archive really arrived in the customer's storage with the expected size and contents.
+     * It asks the provider, never the copy on this machine, unless that copy is itself the storage.
+     *
+     * @return array{ok: bool, reason: ?string, remote_size: ?int, remote_checksum: ?string}
+     */
     public static function verifyRemoteArtifact(
         StorageConnection $storage,
         string $remoteObjectPath,
-        int $expectedSizeBytes
-    ): bool {
+        int $expectedSizeBytes,
+        ?string $remoteFileId = null,
+        ?string $expectedChecksum = null
+    ): array {
+        if (! self::hasLiveRemoteCredentials($storage)) {
+            return self::verifyAgainstVaultMirror($remoteObjectPath, $expectedSizeBytes);
+        }
+
+        try {
+            return match (true) {
+                $storage->driver === StorageDriver::GoogleDrive => self::verifyGoogleDriveObject($storage, $remoteObjectPath, $expectedSizeBytes, $remoteFileId, $expectedChecksum),
+                self::isS3FamilyDriver($storage->driver) => self::verifyS3Object($storage, $remoteObjectPath, $expectedSizeBytes, $expectedChecksum),
+                $storage->driver === StorageDriver::Sftp => self::verifySftpObject($storage, $remoteObjectPath, $expectedSizeBytes),
+                default => self::verifyAgainstVaultMirror($remoteObjectPath, $expectedSizeBytes),
+            };
+        } catch (\Throwable $e) {
+            return self::unverified("the storage could not be asked whether the archive arrived: {$e->getMessage()}");
+        }
+    }
+
+    /**
+     * @return array{ok: bool, reason: ?string, remote_size: ?int, remote_checksum: ?string}
+     */
+    protected static function verified(?int $remoteSize, ?string $remoteChecksum): array
+    {
+        return ['ok' => true, 'reason' => null, 'remote_size' => $remoteSize, 'remote_checksum' => $remoteChecksum];
+    }
+
+    /**
+     * @return array{ok: bool, reason: ?string, remote_size: ?int, remote_checksum: ?string}
+     */
+    protected static function unverified(string $reason, ?int $remoteSize = null, ?string $remoteChecksum = null): array
+    {
+        return ['ok' => false, 'reason' => $reason, 'remote_size' => $remoteSize, 'remote_checksum' => $remoteChecksum];
+    }
+
+    /**
+     * @return array{ok: bool, reason: ?string, remote_size: ?int, remote_checksum: ?string}
+     */
+    protected static function verifyGoogleDriveObject(
+        StorageConnection $storage,
+        string $remoteObjectPath,
+        int $expectedSizeBytes,
+        ?string $remoteFileId,
+        ?string $expectedChecksum
+    ): array {
+        $drive = new GoogleDriveService(self::buildGoogleClient($storage));
+        $file = self::findGoogleDriveFile($drive, $storage, basename($remoteObjectPath), $remoteFileId);
+
+        if ($file === null) {
+            return self::unverified('the archive is not in the Google Drive folder it was uploaded to.');
+        }
+
+        if ($file->getTrashed()) {
+            return self::unverified('the archive is in the Google Drive trash.');
+        }
+
+        $remoteSize = (int) $file->getSize();
+        $remoteChecksum = $file->getMd5Checksum();
+
+        if ($remoteSize !== $expectedSizeBytes) {
+            return self::unverified("Google Drive holds {$remoteSize} bytes of it but the archive is {$expectedSizeBytes} bytes.", $remoteSize, $remoteChecksum);
+        }
+
+        if ($expectedChecksum !== null && $remoteChecksum !== null && ! hash_equals($expectedChecksum, $remoteChecksum)) {
+            return self::unverified('the copy in Google Drive does not match the archive that was uploaded.', $remoteSize, $remoteChecksum);
+        }
+
+        return self::verified($remoteSize, $remoteChecksum);
+    }
+
+    /**
+     * @return array{ok: bool, reason: ?string, remote_size: ?int, remote_checksum: ?string}
+     */
+    protected static function verifyS3Object(
+        StorageConnection $storage,
+        string $remoteObjectPath,
+        int $expectedSizeBytes,
+        ?string $expectedChecksum
+    ): array {
+        $creds = $storage->credentials ?? [];
+        $head = self::buildS3Client($storage)->headObject([
+            'Bucket' => (string) ($creds['bucket'] ?? ''),
+            'Key' => ltrim($remoteObjectPath, '/'),
+        ]);
+
+        $remoteSize = (int) ($head['ContentLength'] ?? 0);
+        $etag = trim((string) ($head['ETag'] ?? ''), '"');
+
+        if ($remoteSize !== $expectedSizeBytes) {
+            return self::unverified("the bucket holds {$remoteSize} bytes of it but the archive is {$expectedSizeBytes} bytes.", $remoteSize, $etag ?: null);
+        }
+
+        // A multipart upload's ETag is "<hash>-<parts>", which is not the object's MD5, so it proves nothing.
+        if ($expectedChecksum !== null && $etag !== '' && ! str_contains($etag, '-') && ! hash_equals($expectedChecksum, $etag)) {
+            return self::unverified('the copy in the bucket does not match the archive that was uploaded.', $remoteSize, $etag);
+        }
+
+        return self::verified($remoteSize, $etag ?: null);
+    }
+
+    /**
+     * @return array{ok: bool, reason: ?string, remote_size: ?int, remote_checksum: ?string}
+     */
+    protected static function verifySftpObject(StorageConnection $storage, string $remoteObjectPath, int $expectedSizeBytes): array
+    {
+        $remoteSize = self::assertSftpReachable($storage)->filesize($remoteObjectPath);
+
+        if ($remoteSize === false) {
+            return self::unverified("the archive is not on the SFTP server at {$remoteObjectPath}.");
+        }
+
+        if ((int) $remoteSize !== $expectedSizeBytes) {
+            return self::unverified("the SFTP server holds {$remoteSize} bytes of it but the archive is {$expectedSizeBytes} bytes.", (int) $remoteSize);
+        }
+
+        return self::verified((int) $remoteSize, null);
+    }
+
+    /**
+     * The managed vault and the demo connections have no remote provider: the mirror on this machine is the storage.
+     *
+     * @return array{ok: bool, reason: ?string, remote_size: ?int, remote_checksum: ?string}
+     */
+    protected static function verifyAgainstVaultMirror(string $remoteObjectPath, int $expectedSizeBytes): array
+    {
         $mirrorDisk = Storage::disk('local');
         $mirrorPath = 'vault-mirror/'.ltrim($remoteObjectPath, '/');
 
-        if ($mirrorDisk->exists($mirrorPath)) {
-            return $mirrorDisk->size($mirrorPath) === $expectedSizeBytes;
+        if (! $mirrorDisk->exists($mirrorPath)) {
+            return self::unverified('the archive is not in the local vault.');
         }
 
-        return false;
+        $size = (int) $mirrorDisk->size($mirrorPath);
+
+        if ($size !== $expectedSizeBytes) {
+            return self::unverified("the local vault holds {$size} bytes of it but the archive is {$expectedSizeBytes} bytes.", $size);
+        }
+
+        return self::verified($size, null);
+    }
+
+    /**
+     * Finds the archive by the id Drive returned when it was uploaded, or, for archives stored before ids
+     * were recorded, by its name inside the connection's folder.
+     */
+    protected static function findGoogleDriveFile(
+        GoogleDriveService $drive,
+        StorageConnection $storage,
+        string $fileName,
+        ?string $remoteFileId
+    ): ?DriveFile {
+        $fields = 'id,name,size,md5Checksum,trashed';
+
+        if (trim((string) $remoteFileId) !== '') {
+            try {
+                return $drive->files->get($remoteFileId, ['fields' => $fields]);
+            } catch (\Throwable) {
+                return null;
+            }
+        }
+
+        $creds = $storage->credentials ?? [];
+        $parentFolderId = self::resolveGoogleDriveFolderId(
+            $drive,
+            trim((string) ($creds['folder_id'] ?? $storage->root_prefix ?? 'sitevaulta-backups'))
+        );
+
+        $query = "name = '".str_replace("'", "\\'", $fileName)."' and trashed = false";
+        if ($parentFolderId !== null) {
+            $query .= " and '{$parentFolderId}' in parents";
+        }
+
+        $found = $drive->files->listFiles(['q' => $query, 'fields' => "files({$fields})", 'pageSize' => 1]);
+
+        return $found->getFiles()[0] ?? null;
     }
 
     public static function createPresignedDownloadUrl(BackupArtifact $artifact, ?int $ttlMinutes = null): string
@@ -790,8 +1027,36 @@ class StorageAdapterManager
         return null;
     }
 
-    public static function deleteArtifactFromStorage(BackupArtifact $artifact): bool
+    /**
+     * Deletes the archive from the customer's storage. It reports success only for an object that is really
+     * gone, so retention can keep the record and try again rather than lose track of a file it still pays for.
+     *
+     * @return array{deleted: bool, reason: ?string}
+     */
+    public static function deleteArtifactFromStorage(BackupArtifact $artifact): array
     {
+        $storage = $artifact->storageConnection;
+
+        if (! $storage) {
+            return ['deleted' => false, 'reason' => 'the storage connection this archive was sent to no longer exists.'];
+        }
+
+        if (self::hasLiveRemoteCredentials($storage)) {
+            try {
+                match (true) {
+                    $storage->driver === StorageDriver::GoogleDrive => self::deleteGoogleDriveObject($storage, $artifact),
+                    self::isS3FamilyDriver($storage->driver) => self::deleteS3Object($storage, $artifact),
+                    $storage->driver === StorageDriver::Sftp => self::deleteSftpObject($storage, $artifact),
+                    default => null,
+                };
+            } catch (\Throwable $e) {
+                Log::warning("Could not delete backup archive [{$artifact->remote_path}] from storage [{$storage->name}]: ".$e->getMessage());
+
+                return ['deleted' => false, 'reason' => "the storage would not delete it: {$e->getMessage()}"];
+            }
+        }
+
+        // Only once the real object is gone are the local copy and the quota it held safe to release.
         $mirrorDisk = Storage::disk('local');
         $mirrorPath = 'vault-mirror/'.ltrim($artifact->remote_path, '/');
 
@@ -799,11 +1064,50 @@ class StorageAdapterManager
             $mirrorDisk->delete($mirrorPath);
         }
 
-        $storage = $artifact->storageConnection;
-        if ($storage && $storage->quota_used_bytes >= $artifact->size_bytes) {
+        if ($storage->quota_used_bytes >= $artifact->size_bytes) {
             $storage->decrement('quota_used_bytes', $artifact->size_bytes);
         }
 
-        return true;
+        return ['deleted' => true, 'reason' => null];
+    }
+
+    protected static function deleteGoogleDriveObject(StorageConnection $storage, BackupArtifact $artifact): void
+    {
+        $drive = new GoogleDriveService(self::buildGoogleClient($storage));
+        $file = self::findGoogleDriveFile($drive, $storage, $artifact->file_name, $artifact->remote_file_id);
+
+        // Already gone, or already in the trash, is the state this was trying to reach.
+        if ($file === null || $file->getTrashed()) {
+            return;
+        }
+
+        $drive->files->delete($file->getId());
+    }
+
+    protected static function deleteS3Object(StorageConnection $storage, BackupArtifact $artifact): void
+    {
+        $creds = $storage->credentials ?? [];
+        $bucket = (string) ($creds['bucket'] ?? '');
+        $key = ltrim($artifact->remote_path, '/');
+        $client = self::buildS3Client($storage);
+
+        $client->deleteObject(['Bucket' => $bucket, 'Key' => $key]);
+
+        if ($client->doesObjectExist($bucket, $key)) {
+            throw new \RuntimeException('the bucket still lists the object after the delete.');
+        }
+    }
+
+    protected static function deleteSftpObject(StorageConnection $storage, BackupArtifact $artifact): void
+    {
+        $sftp = self::assertSftpReachable($storage);
+
+        if ($sftp->filesize($artifact->remote_path) === false) {
+            return;
+        }
+
+        if (! $sftp->delete($artifact->remote_path)) {
+            throw new \RuntimeException('the SFTP server did not delete the file.');
+        }
     }
 }

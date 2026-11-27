@@ -16,15 +16,18 @@ class BackupArtifact extends Model
         'storage_connection_id',
         'artifact_type',
         'remote_path',
+        'remote_file_id',
         'file_name',
         'size_bytes',
         'sha256_checksum',
+        'remote_checksum',
         'compression_algo',
         'is_encrypted',
         'encryption_iv',
         'file_index_manifest',
         'verification_status',
         'verified_at',
+        'deletion_error',
     ];
 
     protected function casts(): array
@@ -66,4 +69,3 @@ class BackupArtifact extends Model
         return $this->hasMany(DownloadToken::class);
     }
 }
-
