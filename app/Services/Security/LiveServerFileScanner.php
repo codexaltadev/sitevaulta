@@ -105,7 +105,8 @@ class LiveServerFileScanner
 
         foreach ($toRead as $index => $candidate) {
             $this->inspectFile($readFile, $candidate, $state);
-            $progress?->done($index + 1);
+            [$critical, $warnings] = $this->countBySeverity($state['findings']);
+            $progress?->done($index + 1, $critical, $warnings);
         }
 
         unset($state['candidates']);
@@ -386,5 +387,30 @@ class LiveServerFileScanner
             'files_skipped' => $state['files_skipped'],
             'incomplete' => array_values($incomplete),
         ];
+    }
+
+    /**
+     * Splits the findings so far into the serious ones and the rest, for the running count the page shows
+     * while a scan is still working.
+     *
+     * @param  array<int, array<string, mixed>>  $findings
+     * @return array{0: int, 1: int}
+     */
+    private function countBySeverity(array $findings): array
+    {
+        $critical = 0;
+        $warnings = 0;
+
+        foreach ($findings as $finding) {
+            if (in_array(strtoupper((string) ($finding['severity'] ?? '')), ['CRITICAL', 'HIGH'], true)) {
+                $critical++;
+
+                continue;
+            }
+
+            $warnings++;
+        }
+
+        return [$critical, $warnings];
     }
 }

@@ -77,11 +77,24 @@ class SecurityScans extends Page
             return collect();
         }
 
+        // A scan whose job died would otherwise sit here with its bar animating for ever.
+        WebsiteScan::failStaleScans();
+
         return WebsiteScan::with('website')
             ->where('workspace_id', $workspace->id)
             ->whereIn('status', [WebsiteScan::STATUS_QUEUED, WebsiteScan::STATUS_RUNNING])
             ->orderBy('id')
             ->get();
+    }
+
+    /**
+     * The newest finished scan per website, which is the report worth showing.
+     *
+     * @return Collection<int, WebsiteScan>
+     */
+    public function latestReportPerWebsite(): Collection
+    {
+        return $this->finishedScans()->unique('website_id')->values();
     }
 
     /**

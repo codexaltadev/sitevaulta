@@ -8,6 +8,7 @@ use App\Models\User;
 use App\Models\Website;
 use App\Models\WebsiteScan;
 use App\Services\Security\LiveServerFileScanner;
+use App\Services\Security\ScanProgressReporter;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Queue;
 use Tests\TestCase;
@@ -268,6 +269,147 @@ class LiveServerScanTest extends TestCase
 
         $this->assertSame('Finished, with gaps', $scan->statusLabel());
         $this->assertSame('warning', $scan->statusColor());
+    }
+
+    public function test_a_second_scan_of_the_same_site_is_refused_while_one_is_running(): void
+    {
+        $website = Website::factory()->verified()->create();
+
+        $first = WebsiteScan::create([
+            'workspace_id' => $website->workspace_id,
+            'website_id' => $website->id,
+            'trigger_type' => 'manual',
+            'status' => WebsiteScan::STATUS_RUNNING,
+            'stage' => 'Reading the code files it found',
+            'started_at' => now(),
+            'progress_updated_at' => now(),
+        ]);
+
+        $this->assertNotNull(WebsiteScan::inProgressFor($website->id));
+        $this->assertSame($first->id, WebsiteScan::inProgressFor($website->id)->id);
+    }
+
+    public function test_a_site_with_no_scan_running_is_free_to_start_one(): void
+    {
+        $website = Website::factory()->verified()->create();
+
+        WebsiteScan::create([
+            'workspace_id' => $website->workspace_id,
+            'website_id' => $website->id,
+            'trigger_type' => 'manual',
+            'status' => WebsiteScan::STATUS_COMPLETED,
+            'completed_at' => now(),
+        ]);
+
+        $this->assertNull(WebsiteScan::inProgressFor($website->id));
+    }
+
+    public function test_a_queued_scan_nobody_picked_up_is_reported_as_failed(): void
+    {
+        $website = Website::factory()->verified()->create();
+
+        $scan = WebsiteScan::create([
+            'workspace_id' => $website->workspace_id,
+            'website_id' => $website->id,
+            'trigger_type' => 'manual',
+            'status' => WebsiteScan::STATUS_QUEUED,
+            'stage' => 'Waiting for a worker to pick it up',
+        ]);
+        $scan->forceFill(['created_at' => now()->subMinutes(WebsiteScan::QUEUED_STALE_MINUTES + 1)])->saveQuietly();
+
+        WebsiteScan::failStaleScans();
+
+        $fresh = $scan->fresh();
+        $this->assertSame(WebsiteScan::STATUS_FAILED, $fresh->status);
+        $this->assertStringContainsString('queue worker', (string) $fresh->error_message);
+        $this->assertFalse($fresh->isInProgress(), 'A dead scan must stop showing as in progress.');
+    }
+
+    public function test_a_running_scan_that_stopped_reporting_is_reported_as_failed(): void
+    {
+        $website = Website::factory()->verified()->create();
+
+        $scan = WebsiteScan::create([
+            'workspace_id' => $website->workspace_id,
+            'website_id' => $website->id,
+            'trigger_type' => 'manual',
+            'status' => WebsiteScan::STATUS_RUNNING,
+            'stage' => 'Reading the code files it found',
+            'started_at' => now()->subHour(),
+            'progress_updated_at' => now()->subMinutes(WebsiteScan::RUNNING_STALE_MINUTES + 1),
+        ]);
+
+        WebsiteScan::failStaleScans();
+
+        $this->assertSame(WebsiteScan::STATUS_FAILED, $scan->fresh()->status);
+        $this->assertStringContainsString('stopped reporting', (string) $scan->fresh()->error_message);
+    }
+
+    public function test_a_scan_still_reporting_is_left_alone(): void
+    {
+        $website = Website::factory()->verified()->create();
+
+        $scan = WebsiteScan::create([
+            'workspace_id' => $website->workspace_id,
+            'website_id' => $website->id,
+            'trigger_type' => 'manual',
+            'status' => WebsiteScan::STATUS_RUNNING,
+            'started_at' => now()->subMinutes(2),
+            'progress_updated_at' => now()->subSeconds(5),
+        ]);
+
+        WebsiteScan::failStaleScans();
+
+        $this->assertSame(WebsiteScan::STATUS_RUNNING, $scan->fresh()->status);
+    }
+
+    public function test_what_has_been_found_is_written_while_the_scan_is_still_reading(): void
+    {
+        $website = Website::factory()->verified()->create();
+        $scan = WebsiteScan::create([
+            'workspace_id' => $website->workspace_id,
+            'website_id' => $website->id,
+            'trigger_type' => 'manual',
+            'status' => WebsiteScan::STATUS_RUNNING,
+            'started_at' => now(),
+        ]);
+
+        $progress = new ScanProgressReporter($scan, saveEverySeconds: 0);
+        $progress->total(10);
+        $progress->done(4, criticalSoFar: 2, warningsSoFar: 1);
+
+        $fresh = $scan->fresh();
+        $this->assertSame(4, $fresh->progress_done);
+        $this->assertSame(2, $fresh->critical_count, 'The page should be able to show a count rising mid-scan.');
+        $this->assertSame(1, $fresh->warnings_count);
+        $this->assertSame(40, $fresh->percent());
+    }
+
+    public function test_the_running_scan_shows_what_it_has_found_so_far(): void
+    {
+        $website = Website::factory()->verified()->create();
+        $user = User::factory()->create();
+        $website->workspace->members()->attach($user->id, ['role' => 'owner']);
+
+        WebsiteScan::create([
+            'workspace_id' => $website->workspace_id,
+            'website_id' => $website->id,
+            'trigger_type' => 'manual',
+            'status' => WebsiteScan::STATUS_RUNNING,
+            'stage' => 'Reading the code files it found',
+            'progress_done' => 120,
+            'progress_total' => 400,
+            'critical_count' => 2,
+            'started_at' => now(),
+            'progress_updated_at' => now(),
+        ]);
+
+        $this->actingAs($user)
+            ->get(SecurityScans::getUrl(tenant: $website->workspace))
+            ->assertOk()
+            ->assertSee('30%')
+            ->assertSee('2')
+            ->assertSee('high-risk found so far');
     }
 
     /**

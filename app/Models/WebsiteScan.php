@@ -90,9 +90,69 @@ class WebsiteScan extends Model
         return $this->belongsTo(User::class, 'triggered_by_user_id');
     }
 
+    /**
+     * A queued scan nobody picked up within this long was dropped, most often because no worker is running.
+     */
+    public const QUEUED_STALE_MINUTES = 10;
+
+    /**
+     * A running scan reports progress every couple of seconds. This much silence means the job died.
+     */
+    public const RUNNING_STALE_MINUTES = 15;
+
     public function isInProgress(): bool
     {
         return in_array($this->status, [self::STATUS_QUEUED, self::STATUS_RUNNING], true);
+    }
+
+    /**
+     * The scan already under way for this website, if there is one. Used to refuse a second scan of the
+     * same site rather than queueing one the unique-job lock will silently throw away.
+     */
+    public static function inProgressFor(int $websiteId): ?self
+    {
+        return self::query()
+            ->where('website_id', $websiteId)
+            ->whereIn('status', [self::STATUS_QUEUED, self::STATUS_RUNNING])
+            ->latest('id')
+            ->first();
+    }
+
+    /**
+     * Closes out scans that stopped reporting, so a dead one shows as failed instead of an animation that
+     * never ends. Cheap enough to run whenever the page is opened.
+     */
+    public static function failStaleScans(): int
+    {
+        $failed = self::query()
+            ->where('status', self::STATUS_QUEUED)
+            ->where('created_at', '<', now()->subMinutes(self::QUEUED_STALE_MINUTES))
+            ->update([
+                'status' => self::STATUS_FAILED,
+                'stage' => null,
+                'error_message' => 'No worker picked this scan up. Check that the queue worker is running.',
+                'completed_at' => now()->utc(),
+            ]);
+
+        $failed += self::query()
+            ->where('status', self::STATUS_RUNNING)
+            ->where(function ($query): void {
+                $query
+                    ->where('progress_updated_at', '<', now()->subMinutes(self::RUNNING_STALE_MINUTES))
+                    ->orWhere(function ($inner): void {
+                        $inner
+                            ->whereNull('progress_updated_at')
+                            ->where('started_at', '<', now()->subMinutes(self::RUNNING_STALE_MINUTES));
+                    });
+            })
+            ->update([
+                'status' => self::STATUS_FAILED,
+                'stage' => null,
+                'error_message' => 'The scan stopped reporting and was given up on.',
+                'completed_at' => now()->utc(),
+            ]);
+
+        return $failed;
     }
 
     public function statusLabel(): string

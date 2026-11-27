@@ -17,6 +17,10 @@ class ScanProgressReporter
 {
     private int $filesDone = 0;
 
+    private int $criticalSoFar = 0;
+
+    private int $warningsSoFar = 0;
+
     private ?CarbonImmutable $lastSavedAt = null;
 
     public function __construct(
@@ -48,9 +52,15 @@ class ScanProgressReporter
         ]);
     }
 
-    public function done(int $files): void
+    /**
+     * How many files have been read, and what has been found so far, so the page can show a count rising
+     * while the scan is still working rather than only at the end.
+     */
+    public function done(int $files, int $criticalSoFar = 0, int $warningsSoFar = 0): void
     {
         $this->filesDone = $files;
+        $this->criticalSoFar = $criticalSoFar;
+        $this->warningsSoFar = $warningsSoFar;
 
         if ($this->lastSavedAt === null || $this->lastSavedAt->diffInSeconds(CarbonImmutable::now('UTC')) >= $this->saveEverySeconds) {
             $this->save();
@@ -69,6 +79,8 @@ class ScanProgressReporter
 
         WebsiteScan::query()->whereKey($this->scan->getKey())->update([
             'progress_done' => $this->filesDone,
+            'critical_count' => $this->criticalSoFar,
+            'warnings_count' => $this->warningsSoFar,
             'progress_updated_at' => $now,
         ]);
     }

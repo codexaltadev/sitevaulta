@@ -182,6 +182,20 @@ class WebsitesTable
                         // Reading a whole site takes minutes, far longer than a browser request should wait, so
                         // the scan runs as a job and the progress page shows it working.
                         ->action(function (Website $record) {
+                            // Only one scan of a site at a time: the job is unique per website, so a second
+                            // one would be thrown away and leave a record waiting for a worker forever.
+                            WebsiteScan::failStaleScans();
+
+                            if ($already = WebsiteScan::inProgressFor($record->id)) {
+                                Notification::make()
+                                    ->title('A scan of this site is already running')
+                                    ->body($already->stage ? "Currently: {$already->stage}." : 'It is just starting.')
+                                    ->warning()
+                                    ->send();
+
+                                return redirect(SecurityScans::getUrl());
+                            }
+
                             $scan = WebsiteScan::create([
                                 'workspace_id' => $record->workspace_id,
                                 'website_id' => $record->id,
