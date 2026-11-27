@@ -35,7 +35,7 @@ class WebsiteClientReportController extends Controller
             ->setPaper('a4', 'portrait');
 
         return response()->streamDownload(
-            fn () => print($pdf->output()),
+            fn () => print ($pdf->output()),
             $filename
         );
     }
@@ -82,7 +82,7 @@ class WebsiteClientReportController extends Controller
             ->where('website_id', $website->id)
             ->where('created_at', '>=', $periodStart);
 
-        $periodCompletedCount = (clone $periodRunsQuery)->where('status', BackupRunStatus::Completed)->count();
+        $periodCompletedCount = (clone $periodRunsQuery)->whereIn('status', BackupRunStatus::successfulCases())->count();
         $periodFailedCount = (clone $periodRunsQuery)->where('status', BackupRunStatus::Failed)->count();
         $recentRuns = BackupRun::with('backupPolicy')
             ->where('website_id', $website->id)
@@ -113,8 +113,7 @@ class WebsiteClientReportController extends Controller
             'agencyColor' => $agencyColor,
             'agencySupportEmail' => $agencySupportEmail,
             'agencyFooter' => $agencyFooter,
-            'reportReference' => 'RPT-'.strtoupper( substr(md5($website->uuid.now()->format('Ymd')), 0, 8) ),
+            'reportReference' => 'RPT-'.strtoupper(substr(md5($website->uuid.now()->format('Ymd')), 0, 8)),
         ];
     }
 }
-

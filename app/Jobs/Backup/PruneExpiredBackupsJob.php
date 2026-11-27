@@ -61,7 +61,7 @@ class PruneExpiredBackupsJob implements ShouldBeUnique, ShouldQueue
             $hasNewerCompletedFull = BackupRun::where('backup_policy_id', $chain->backup_policy_id)
                 ->where('backup_chain_id', '>', $chain->id)
                 ->where('backup_type', 'full')
-                ->where('status', BackupRunStatus::Completed)
+                ->whereIn('status', BackupRunStatus::successfulCases())
                 ->where('is_pruned', false)
                 ->exists();
 

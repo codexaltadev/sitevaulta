@@ -9,6 +9,7 @@ use App\Models\BackupChain;
 use App\Models\BackupPolicy;
 use App\Models\BackupRun;
 use App\Services\Backup\ArchivePackagerService;
+use App\Services\Backup\BackupMalwareScanner;
 use App\Services\Backup\BackupProgressReporter;
 use App\Services\Backup\ServerProfileCollector;
 use App\Services\Billing\EntitlementService;
@@ -149,6 +150,27 @@ class ExecuteBackupRunJob implements ShouldBeUnique, ShouldQueue
             );
             file_put_contents($stagingDir.'/server-profile.json', json_encode($serverProfile, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
 
+            // 4c. Scan the files that were just pulled, while they are still readable, so the customer learns
+            //     their backup holds a web-shell. This never blocks the backup unless the policy says so.
+            $scanner = app(BackupMalwareScanner::class);
+
+            if ($scanner->appliesTo($policy)) {
+                $progress->enterStage(BackupRunStatus::Scanning);
+            }
+
+            $scan = $scanner->scanStagedBackup($policy, $stagingDir);
+            $warnings = $scan['warnings'];
+
+            $run->update([
+                'malware_status' => $scan['status'],
+                'malware_findings' => $scan['findings'] ?: null,
+                'malware_scanned_at' => $scan['status'] === BackupMalwareScanner::NOT_SCANNED ? null : now()->utc(),
+            ]);
+
+            if ($scan['status'] === BackupMalwareScanner::INFECTED && $policy->fail_on_malware_found) {
+                throw new \RuntimeException('Malware was found in these files and this policy is set to stop when that happens. '.$scan['warnings'][0]);
+            }
+
             // 5. Package, Compress, Encrypt (AES-256-GCM) & Compute SHA-256 Checksum
             $progress->enterStage(BackupRunStatus::Packaging, attributes: [
                 'source_files_count' => $extraction->sourceFilesCount,
@@ -212,6 +234,8 @@ class ExecuteBackupRunJob implements ShouldBeUnique, ShouldQueue
             );
 
             if (! $verification['ok']) {
+                $run->update(['integrity_status' => 'verification_failed']);
+
                 throw new \RuntimeException("The backup could not be verified in storage: {$verification['reason']}");
             }
 
@@ -249,9 +273,17 @@ class ExecuteBackupRunJob implements ShouldBeUnique, ShouldQueue
 
             [$isAnomaly, $anomalyReason] = $this->detectSizeAnomaly($policy, $backupType, $package['size_bytes'], $run->id);
 
+            if ($isAnomaly && $anomalyReason) {
+                $warnings[] = $anomalyReason;
+            }
+
             $completedAt = now()->utc();
             $run->update([
-                'status' => BackupRunStatus::Completed,
+                // The archive is in the customer's storage and checked. Anything the scan or the size check
+                // noticed is a warning on a usable backup, not a failure.
+                'status' => $warnings === [] ? BackupRunStatus::Completed : BackupRunStatus::CompletedWithWarnings,
+                'integrity_status' => 'verified',
+                'warnings' => $warnings ?: null,
                 'is_anomaly' => $isAnomaly,
                 'anomaly_reason' => $anomalyReason,
                 'completed_at' => $completedAt,
@@ -332,7 +364,7 @@ class ExecuteBackupRunJob implements ShouldBeUnique, ShouldQueue
     {
         $count = BackupRun::query()
             ->where('backup_policy_id', $policy->id)
-            ->where('status', BackupRunStatus::Completed)
+            ->whereIn('status', BackupRunStatus::successfulCases())
             ->whereKeyNot($currentRun->id)
             ->latest('id')
             ->value('source_files_count');
@@ -381,7 +413,7 @@ class ExecuteBackupRunJob implements ShouldBeUnique, ShouldQueue
 
         // Find the most recent successful run in this chain to diff against
         $lastSuccessfulRun = BackupRun::where('backup_chain_id', $activeChain->id)
-            ->where('status', BackupRunStatus::Completed)
+            ->whereIn('status', BackupRunStatus::successfulCases())
             ->latest('id')
             ->first();
 
@@ -399,7 +431,7 @@ class ExecuteBackupRunJob implements ShouldBeUnique, ShouldQueue
     {
         $historicalAvg = BackupRun::where('backup_policy_id', $policy->id)
             ->where('backup_type', $backupType)
-            ->where('status', BackupRunStatus::Completed)
+            ->whereIn('status', BackupRunStatus::successfulCases())
             ->where('id', '!=', $excludeRunId)
             ->latest('id')
             ->limit(7)

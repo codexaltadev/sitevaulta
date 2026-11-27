@@ -2,6 +2,7 @@
 
 namespace App\Filament\App\Resources\ClientReports\Tables;
 
+use App\Enums\BackupRunStatus;
 use App\Models\ClientReport;
 use Barryvdh\DomPDF\Facade\Pdf;
 use Filament\Actions\Action;
@@ -49,7 +50,7 @@ class ClientReportsTable
                         $footer = (string) ($whitelabel['report_footer'] ?? 'Automated Website Backup Verification Report');
                         $website = $record->website;
                         $runs = $website
-                            ? $website->backupRuns()->with('artifacts')->where('status', 'completed')->latest('id')->limit(15)->get()
+                            ? $website->backupRuns()->with('artifacts')->whereIn('status', BackupRunStatus::successfulCases())->latest('id')->limit(15)->get()
                             : collect();
 
                         $pdf = Pdf::loadView('reports.client-backup-report-pdf', [

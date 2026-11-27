@@ -32,6 +32,11 @@ class BackupRun extends Model
         'backup_type',
         'scope',
         'status',
+        'integrity_status',
+        'malware_status',
+        'malware_findings',
+        'malware_scanned_at',
+        'warnings',
         'source_files_count',
         'changed_files_count',
         'raw_source_size_bytes',
@@ -59,6 +64,9 @@ class BackupRun extends Model
         return [
             'scope' => BackupScope::class,
             'status' => BackupRunStatus::class,
+            'malware_findings' => 'array',
+            'malware_scanned_at' => 'datetime',
+            'warnings' => 'array',
             'notify_on_success' => 'boolean',
             'notify_on_failure' => 'boolean',
             'source_files_count' => 'integer',
@@ -135,6 +143,63 @@ class BackupRun extends Model
         $pow = min((int) floor(log($bytes, 1024)), count($units) - 1);
 
         return round($bytes / (1024 ** $pow), 2).' '.$units[$pow];
+    }
+
+    /**
+     * Whether the archive itself was checked in the customer's storage. This says nothing about malware.
+     */
+    public function integrityLabel(): string
+    {
+        return match ($this->integrity_status) {
+            'verified' => 'Verified',
+            'verification_failed' => 'Check failed',
+            default => 'Not checked',
+        };
+    }
+
+    public function integrityColor(): string
+    {
+        return match ($this->integrity_status) {
+            'verified' => 'success',
+            'verification_failed' => 'danger',
+            default => 'gray',
+        };
+    }
+
+    /**
+     * What the malware scan found. "Clean" means only that the scanner matched nothing it knows about,
+     * and a backup that was never scanned is never described as clean.
+     */
+    public function malwareLabel(): string
+    {
+        return match ($this->malware_status) {
+            'clean' => 'Clean',
+            'suspicious' => 'Worth reviewing',
+            'infected' => 'Threats found',
+            'scan_failed' => 'Scan failed',
+            default => 'Not scanned',
+        };
+    }
+
+    public function malwareColor(): string
+    {
+        return match ($this->malware_status) {
+            'clean' => 'success',
+            'suspicious' => 'warning',
+            'infected' => 'danger',
+            'scan_failed' => 'warning',
+            default => 'gray',
+        };
+    }
+
+    /**
+     * The warnings a finished run is carrying, as one readable line.
+     */
+    public function warningSummary(): ?string
+    {
+        $warnings = $this->warnings;
+
+        return is_array($warnings) && $warnings !== [] ? implode(' ', $warnings) : null;
     }
 
     /**

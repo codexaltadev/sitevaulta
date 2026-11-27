@@ -91,7 +91,7 @@ class WorkspaceHealthPulseWidget extends Widget
 
         // Latest completed backup run
         $latestCompletedRun = $workspace->backupRuns()
-            ->where('status', BackupRunStatus::Completed)
+            ->whereIn('status', BackupRunStatus::successfulCases())
             ->with(['website', 'artifacts.storageConnection'])
             ->latest('completed_at')
             ->first();

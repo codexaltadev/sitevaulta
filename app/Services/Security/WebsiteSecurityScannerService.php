@@ -105,19 +105,24 @@ class WebsiteSecurityScannerService
      * Never modifies or deletes any file on the live server.
      *
      * @param  string|null  $localStagedFilesDir  Optional path to already-staged backup files for deep offline inspection
+     * @param  bool  $includeLiveHttpChecks  Set false to ask only what is in the given files. A backup run does
+     *                                       this: it is reporting on the copy it just took, and the answer
+     *                                       should not depend on whether the live site is reachable right now.
      * @return array{status: string, threats_count: int, critical_count: int, warnings_count: int, findings: array<int, array<string, mixed>>, scanned_at: string, email_notified: bool}
      */
     public static function scanWebsiteAndServer(
         Website $website,
         ?string $localStagedFilesDir = null,
-        bool $sendAlertIfThreatsFound = true
+        bool $sendAlertIfThreatsFound = true,
+        bool $includeLiveHttpChecks = true
     ): array {
         $website->loadMissing(['workspace.owner', 'serverConnections']);
         $findings = [];
 
         // 1. Live HTTP/HTTPS External Security & Public File Exposure Check (Read-Only GET)
-        $httpFindings = self::scanLiveHttpSecurityAndExposures($website);
-        $findings = array_merge($findings, $httpFindings);
+        if ($includeLiveHttpChecks) {
+            $findings = array_merge($findings, self::scanLiveHttpSecurityAndExposures($website));
+        }
 
         // 2. If local staged backup files are provided (e.g. during a Backup Run), scan all extracted files locally
         if ($localStagedFilesDir && is_dir($localStagedFilesDir)) {
@@ -622,4 +627,3 @@ class WebsiteSecurityScannerService
         return (bool) preg_match('/\.(php|phtml|php5|php7|phar|inc|htaccess|js|html|htm)$/i', $filenameLower);
     }
 }
-

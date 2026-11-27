@@ -7,10 +7,12 @@ enum BackupRunStatus: string
     case Queued = 'queued';
     case Connecting = 'connecting';
     case Extracting = 'extracting';
+    case Scanning = 'scanning';
     case Packaging = 'packaging';
     case Uploading = 'uploading';
     case Verifying = 'verifying';
     case Completed = 'completed';
+    case CompletedWithWarnings = 'completed_with_warnings';
     case Failed = 'failed';
     case Canceled = 'canceled';
 
@@ -20,10 +22,12 @@ enum BackupRunStatus: string
             self::Queued => 'Queued',
             self::Connecting => 'Connecting to Server',
             self::Extracting => 'Extracting Files & DB',
+            self::Scanning => 'Scanning for Malware',
             self::Packaging => 'Compressing & Encrypting',
             self::Uploading => 'Uploading to Storage',
-            self::Verifying => 'Verifying SHA-256 Checksum',
+            self::Verifying => 'Verifying in Storage',
             self::Completed => 'Verified & Completed',
+            self::CompletedWithWarnings => 'Completed with Warnings',
             self::Failed => 'Failed',
             self::Canceled => 'Canceled',
         };
@@ -33,8 +37,9 @@ enum BackupRunStatus: string
     {
         return match ($this) {
             self::Queued => 'gray',
-            self::Connecting, self::Extracting, self::Packaging, self::Uploading, self::Verifying => 'info',
+            self::Connecting, self::Extracting, self::Scanning, self::Packaging, self::Uploading, self::Verifying => 'info',
             self::Completed => 'success',
+            self::CompletedWithWarnings => 'warning',
             self::Failed => 'danger',
             self::Canceled => 'warning',
         };
@@ -46,10 +51,25 @@ enum BackupRunStatus: string
             self::Queued,
             self::Connecting,
             self::Extracting,
+            self::Scanning,
             self::Packaging,
             self::Uploading,
             self::Verifying,
         ], true);
+    }
+
+    /**
+     * A run that produced a usable backup. A run with warnings still holds the customer's data, so
+     * everything that looks for "the last good backup" must count it.
+     */
+    public function isSuccessful(): bool
+    {
+        return in_array($this, [self::Completed, self::CompletedWithWarnings], true);
+    }
+
+    public function isFinished(): bool
+    {
+        return ! $this->isInProgress();
     }
 
     /**
@@ -60,6 +80,26 @@ enum BackupRunStatus: string
     public static function inProgressCases(): array
     {
         return array_values(array_filter(self::cases(), fn (self $status): bool => $status->isInProgress()));
+    }
+
+    /**
+     * The statuses of a run that produced a usable backup.
+     *
+     * @return list<self>
+     */
+    public static function successfulCases(): array
+    {
+        return array_values(array_filter(self::cases(), fn (self $status): bool => $status->isSuccessful()));
+    }
+
+    /**
+     * The statuses of a run that is over, however it ended.
+     *
+     * @return list<self>
+     */
+    public static function finishedCases(): array
+    {
+        return array_values(array_filter(self::cases(), fn (self $status): bool => $status->isFinished()));
     }
 
     /**
@@ -82,10 +122,11 @@ enum BackupRunStatus: string
             self::Queued => [0, 2],
             self::Connecting => [2, 5],
             self::Extracting => [5, 75],
-            self::Packaging => [75, 85],
+            self::Scanning => [75, 78],
+            self::Packaging => [78, 85],
             self::Uploading => [85, 97],
             self::Verifying => [97, 99],
-            self::Completed => [100, 100],
+            self::Completed, self::CompletedWithWarnings => [100, 100],
             default => [0, 0],
         };
     }
@@ -96,10 +137,12 @@ enum BackupRunStatus: string
             self::Queued => 'Queued in server worker...',
             self::Connecting => 'Connecting to server & database...',
             self::Extracting => 'Extracting website files & database...',
+            self::Scanning => 'Scanning the files for malware & web-shells...',
             self::Packaging => 'Compressing & encrypting (AES-256-GCM)...',
             self::Uploading => 'Streaming upload to cloud storage...',
-            self::Verifying => 'Verifying SHA-256 integrity checksum...',
+            self::Verifying => 'Checking the archive in your storage...',
             self::Completed => 'Verified & completed successfully',
+            self::CompletedWithWarnings => 'Completed, with warnings to review',
             self::Failed => 'Execution failed',
             self::Canceled => 'Run was canceled',
         };

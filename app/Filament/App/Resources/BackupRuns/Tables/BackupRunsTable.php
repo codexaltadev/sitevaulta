@@ -57,7 +57,22 @@ class BackupRunsTable
                     ->color(fn (string $state): string => $state === 'full' ? 'primary' : 'info'),
                 TextColumn::make('status')
                     ->badge()
-                    ->color(fn (BackupRunStatus $state): string => $state->color()),
+                    ->formatStateUsing(fn (BackupRunStatus $state): string => $state->label())
+                    ->color(fn (BackupRunStatus $state): string => $state->color())
+                    ->description(fn (BackupRun $record): ?string => $record->warningSummary())
+                    ->wrap(),
+                TextColumn::make('integrity_status')
+                    ->label('Archive check')
+                    ->badge()
+                    ->formatStateUsing(fn (?string $state, BackupRun $record): string => $record->integrityLabel())
+                    ->color(fn (?string $state, BackupRun $record): string => $record->integrityColor())
+                    ->tooltip('Whether the archive was found in your storage with the expected size and contents.'),
+                TextColumn::make('malware_status')
+                    ->label('Malware scan')
+                    ->badge()
+                    ->formatStateUsing(fn (?string $state, BackupRun $record): string => $record->malwareLabel())
+                    ->color(fn (?string $state, BackupRun $record): string => $record->malwareColor())
+                    ->tooltip('A separate question from the archive check: a verified backup is not automatically malware-free.'),
                 TextColumn::make('archive_size_bytes')
                     ->label('Archive Size')
                     ->formatStateUsing(fn (?int $state, BackupRun $record): string => $record->formattedSize()),
@@ -88,7 +103,7 @@ class BackupRunsTable
                     ->label('Secure Download')
                     ->icon(Heroicon::OutlinedArrowDownTray)
                     ->color('success')
-                    ->visible(fn (BackupRun $record): bool => $record->status === BackupRunStatus::Completed && $record->artifacts()->exists())
+                    ->visible(fn (BackupRun $record): bool => $record->status->isSuccessful() && $record->artifacts()->exists())
                     ->modalHeading(fn (BackupRun $record): string => $record->artifacts()->first()?->is_encrypted
                         ? 'Download Encrypted Backup Archive'
                         : 'Generate Secure Download Link')

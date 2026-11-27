@@ -17,7 +17,7 @@ class RestoreGuideGenerator
         if ($run->backup_chain_id) {
             $chainRuns = BackupRun::with('artifacts')
                 ->where('backup_chain_id', $run->backup_chain_id)
-                ->where('status', BackupRunStatus::Completed)
+                ->whereIn('status', BackupRunStatus::successfulCases())
                 ->where('id', '<=', $run->id)
                 ->orderBy('id')
                 ->get();
@@ -39,7 +39,7 @@ class RestoreGuideGenerator
                 'size_formatted' => StorageForecastService::formatBytes($artifact->size_bytes),
                 'sha256_checksum' => $artifact->sha256_checksum,
                 'is_encrypted' => $artifact->is_encrypted,
-                'completed_at' => $chainRun->completed_at?->toDateTimeString() . ' UTC',
+                'completed_at' => $chainRun->completed_at?->toDateTimeString().' UTC',
             ];
         }
 
@@ -86,4 +86,3 @@ class RestoreGuideGenerator
         ];
     }
 }
-

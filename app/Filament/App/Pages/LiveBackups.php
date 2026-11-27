@@ -111,7 +111,7 @@ class LiveBackups extends Page
             ->get();
 
         $finishedQuery = $workspace->backupRuns()
-            ->whereIn('status', [BackupRunStatus::Completed, BackupRunStatus::Failed, BackupRunStatus::Canceled])
+            ->whereIn('status', BackupRunStatus::finishedCases())
             ->where('completed_at', '>=', now()->subDay());
 
         return [
@@ -123,7 +123,7 @@ class LiveBackups extends Page
                 'running' => $runningRuns->count(),
                 'waiting' => $waiting->count(),
                 'upcoming' => $upcoming->count(),
-                'completed' => (clone $finishedQuery)->where('status', BackupRunStatus::Completed)->count(),
+                'completed' => (clone $finishedQuery)->whereIn('status', BackupRunStatus::successfulCases())->count(),
                 'failed' => (clone $finishedQuery)->where('status', BackupRunStatus::Failed)->count(),
             ],
             'pollInterval' => $runningRuns->isNotEmpty() || $waiting->isNotEmpty() ? '3s' : '30s',

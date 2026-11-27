@@ -44,7 +44,20 @@ class BackupRunAdminsTable
                     ->badge(),
                 TextColumn::make('status')
                     ->badge()
-                    ->color(fn (BackupRunStatus $state): string => $state->color()),
+                    ->formatStateUsing(fn (BackupRunStatus $state): string => $state->label())
+                    ->color(fn (BackupRunStatus $state): string => $state->color())
+                    ->description(fn (BackupRun $record): ?string => $record->warningSummary())
+                    ->wrap(),
+                TextColumn::make('integrity_status')
+                    ->label('Archive check')
+                    ->badge()
+                    ->formatStateUsing(fn (?string $state, BackupRun $record): string => $record->integrityLabel())
+                    ->color(fn (?string $state, BackupRun $record): string => $record->integrityColor()),
+                TextColumn::make('malware_status')
+                    ->label('Malware scan')
+                    ->badge()
+                    ->formatStateUsing(fn (?string $state, BackupRun $record): string => $record->malwareLabel())
+                    ->color(fn (?string $state, BackupRun $record): string => $record->malwareColor()),
                 TextColumn::make('archive_size_bytes')
                     ->label('Size')
                     ->formatStateUsing(fn (?int $state, BackupRun $record): string => $record->formattedSize()),

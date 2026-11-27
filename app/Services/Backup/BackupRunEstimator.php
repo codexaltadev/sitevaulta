@@ -43,7 +43,7 @@ class BackupRunEstimator
 
         $groups = BackupRun::query()
             ->whereIn('backup_policy_id', $policyIds)
-            ->where('status', BackupRunStatus::Completed)
+            ->whereIn('status', BackupRunStatus::successfulCases())
             ->where('duration_seconds', '>', 0)
             ->where('completed_at', '>=', now()->subDays(self::HISTORY_DAYS))
             ->groupBy('backup_policy_id', 'backup_type')

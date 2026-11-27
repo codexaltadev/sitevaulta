@@ -9,7 +9,6 @@ use App\Enums\FileProtocol;
 use App\Models\ServerConnection;
 use App\Services\Backup\BackupProgressReporter;
 use App\Services\Security\SsrfValidator;
-use App\Services\Security\WebsiteSecurityScannerService;
 use Illuminate\Support\Facades\Http;
 use PDO;
 use phpseclib3\Crypt\PublicKeyLoader;
@@ -424,18 +423,8 @@ class ServerConnectorManager
             $rawSizeBytes += $fileStats['raw_bytes'];
             $manifest = array_merge($manifest, $fileStats['manifest']);
 
-            // Run 100% Read-Only Malware & Web-Shell Diagnostic Scan on staged backup files
-            if ($connection->website && empty($connection->file_credentials['simulation_mode'])) {
-                try {
-                    WebsiteSecurityScannerService::scanWebsiteAndServer(
-                        website: $connection->website,
-                        localStagedFilesDir: $filesSubDir,
-                        sendAlertIfThreatsFound: true
-                    );
-                } catch (\Throwable) {
-                    // Never block backup completion if security scanner encounters an issue
-                }
-            }
+            // The malware scan of these staged files is the backup run's own step (BackupMalwareScanner), so
+            // that its result is recorded on the run and a scan that fails is reported instead of swallowed.
         }
 
         // Write manifest.json into staging directory

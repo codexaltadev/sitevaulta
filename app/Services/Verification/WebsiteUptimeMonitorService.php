@@ -457,7 +457,7 @@ class WebsiteUptimeMonitorService
         $activePoliciesCount = $website->backupPolicies->where('status', 'active')->count();
 
         $completedRunsQuery = BackupRun::where('website_id', $website->id)
-            ->where('status', BackupRunStatus::Completed);
+            ->whereIn('status', BackupRunStatus::successfulCases());
 
         $totalCompletedBackups = (clone $completedRunsQuery)->count();
         $totalVaultStorageBytes = (int) (clone $completedRunsQuery)->sum('archive_size_bytes');

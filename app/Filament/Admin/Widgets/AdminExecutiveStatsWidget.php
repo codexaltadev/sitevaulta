@@ -21,7 +21,7 @@ class AdminExecutiveStatsWidget extends BaseWidget
         $verifiedWebsites = Website::query()->ownershipVerified()->count();
         $bdtRevenue = (float) Payment::where('status', PaymentStatus::Succeeded)->where('currency', 'BDT')->sum('amount');
         $usdRevenue = (float) Payment::where('status', PaymentStatus::Succeeded)->where('currency', 'USD')->sum('amount');
-        $completedRuns = BackupRun::where('status', BackupRunStatus::Completed)->count();
+        $completedRuns = BackupRun::whereIn('status', BackupRunStatus::successfulCases())->count();
 
         return [
             Stat::make('Customer Workspaces', (string) $totalWorkspaces)

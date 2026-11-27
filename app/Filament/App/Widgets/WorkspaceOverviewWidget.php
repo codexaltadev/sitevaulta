@@ -24,7 +24,7 @@ class WorkspaceOverviewWidget extends BaseWidget
         $totalWebsites = $workspace->websites()->count();
         $verifiedWebsites = $workspace->websites()->ownershipVerified()->count();
         $activePolicies = $workspace->backupPolicies()->where('status', 'active')->count();
-        $completedRuns = $workspace->backupRuns()->where('status', BackupRunStatus::Completed)->count();
+        $completedRuns = $workspace->backupRuns()->whereIn('status', BackupRunStatus::successfulCases())->count();
         $sub = $workspace->currentSubscription()->with('plan')->first();
 
         $planLabel = $sub?->plan?->name ?? 'Unassigned';

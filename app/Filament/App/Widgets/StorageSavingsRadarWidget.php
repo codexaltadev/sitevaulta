@@ -43,7 +43,7 @@ class StorageSavingsRadarWidget extends Widget
         $storageConnections = $workspace->storageConnections()->latest('last_verified_at')->get();
 
         // Calculate actual storage occupied by completed runs
-        $completedRuns = $workspace->backupRuns()->where('status', BackupRunStatus::Completed)->get();
+        $completedRuns = $workspace->backupRuns()->whereIn('status', BackupRunStatus::successfulCases())->get();
 
         $actualStoredBytes = (int) $completedRuns->sum('archive_size_bytes');
         $naiveRawBytes = (int) $completedRuns->sum('raw_source_size_bytes');
