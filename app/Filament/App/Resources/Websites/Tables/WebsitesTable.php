@@ -4,9 +4,12 @@ namespace App\Filament\App\Resources\Websites\Tables;
 
 use App\Enums\VerificationMethod;
 use App\Enums\WebsiteVerificationStatus;
+use App\Filament\App\Pages\SecurityScans;
+use App\Jobs\Security\ScanWebsiteForMalwareJob;
 use App\Models\ServerConnection;
 use App\Models\VerifiedDomain;
 use App\Models\Website;
+use App\Models\WebsiteScan;
 use App\Services\Notifications\WorkspaceAlertDispatcher;
 use App\Services\Security\WebsiteSecurityScannerService;
 use App\Services\Verification\DomainVerificationService;
@@ -173,32 +176,30 @@ class WebsitesTable
                         ->label('Scan Malware (Read-Only)')
                         ->icon(Heroicon::OutlinedShieldCheck)
                         ->color('warning')
-                        ->action(function (Website $record): void {
-                            $secResult = WebsiteSecurityScannerService::scanWebsiteAndServer($record);
+                        ->modalHeading(fn (Website $record): string => "Scan {$record->domain} for malware")
+                        ->modalDescription('The scan reads every code file on your server and never changes, moves or deletes anything. A large site can take several minutes, so it runs in the background and you can watch it.')
+                        ->modalSubmitActionLabel('Start the scan')
+                        // Reading a whole site takes minutes, far longer than a browser request should wait, so
+                        // the scan runs as a job and the progress page shows it working.
+                        ->action(function (Website $record) {
+                            $scan = WebsiteScan::create([
+                                'workspace_id' => $record->workspace_id,
+                                'website_id' => $record->id,
+                                'triggered_by_user_id' => auth()->id(),
+                                'trigger_type' => 'manual',
+                                'status' => WebsiteScan::STATUS_QUEUED,
+                                'stage' => 'Waiting for a worker to pick it up',
+                            ]);
 
-                            if ($secResult['critical_count'] > 0) {
-                                Notification::make()
-                                    ->title("🚨 {$secResult['critical_count']} Suspicious File(s) / Exposure(s) Detected!")
-                                    ->body('100% Read-Only Report generated. Click "View" to see exact file locations on your server. No files were deleted or modified.')
-                                    ->danger()
-                                    ->persistent()
-                                    ->send();
-                            } else {
-                                Notification::make()
-                                    ->title('🛡️ Read-Only Security Scan Clean (0 Malware / 0 Web-Shells)')
-                                    ->body('No web-shells, obfuscated malware, or exposed .env/.git files were detected.')
-                                    ->success()
-                                    ->send();
+                            ScanWebsiteForMalwareJob::dispatch($record->id, true, $scan->id);
 
-                                if ($record->workspace) {
-                                    WorkspaceAlertDispatcher::sendDatabaseNotificationToWorkspace(
-                                        workspace: $record->workspace,
-                                        title: "🛡️ Security Scan Clean: {$record->name} ({$record->domain})",
-                                        body: '100% Read-Only Scan completed: 0 Malware, 0 Web-Shells, and 0 Exposed .env/.git files detected.',
-                                        status: 'success'
-                                    );
-                                }
-                            }
+                            Notification::make()
+                                ->title('Scan started')
+                                ->body("Scanning {$record->domain} now. You can watch it on the Security Scans page.")
+                                ->info()
+                                ->send();
+
+                            return redirect(SecurityScans::getUrl());
                         }),
 
                     Action::make('checkLiveUptime')

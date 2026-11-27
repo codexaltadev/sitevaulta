@@ -5,11 +5,9 @@ namespace App\Services\Security;
 use App\Enums\FileProtocol;
 use App\Models\ServerConnection;
 use App\Models\Website;
-use App\Services\Connectors\CPanelClient;
 use App\Services\Notifications\WorkspaceAlertDispatcher;
 use App\Services\Verification\WebsiteUptimeMonitorService;
 use Illuminate\Support\Facades\Http;
-use phpseclib3\Net\SFTP;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 use SplFileInfo;
@@ -114,13 +112,16 @@ class WebsiteSecurityScannerService
         Website $website,
         ?string $localStagedFilesDir = null,
         bool $sendAlertIfThreatsFound = true,
-        bool $includeLiveHttpChecks = true
+        bool $includeLiveHttpChecks = true,
+        ?ScanProgressReporter $progress = null
     ): array {
         $website->loadMissing(['workspace.owner', 'serverConnections']);
         $findings = [];
+        $coverage = ['dirs_listed' => 0, 'files_seen' => 0, 'files_read' => 0, 'files_skipped' => 0, 'incomplete' => []];
 
         // 1. Live HTTP/HTTPS External Security & Public File Exposure Check (Read-Only GET)
         if ($includeLiveHttpChecks) {
+            $progress?->stage('Checking what your site exposes publicly');
             $findings = array_merge($findings, self::scanLiveHttpSecurityAndExposures($website));
         }
 
@@ -136,9 +137,16 @@ class WebsiteSecurityScannerService
             $stagedFindings = self::scanLocalStagedFiles($localStagedFilesDir, $remoteRoot);
             $findings = array_merge($findings, $stagedFindings);
         } else {
-            // 3. Otherwise, perform a 100% Read-Only Remote Server Directory & File Inspection
-            $remoteFindings = self::scanRemoteServerReadOnly($website);
-            $findings = array_merge($findings, $remoteFindings);
+            // 3. Otherwise walk the live server read-only, reading the code files it holds.
+            $remote = self::scanRemoteServerReadOnly($website, $progress);
+            $findings = array_merge($findings, $remote['findings']);
+            $coverage = [
+                'dirs_listed' => $remote['dirs_listed'],
+                'files_seen' => $remote['files_seen'],
+                'files_read' => $remote['files_read'],
+                'files_skipped' => $remote['files_skipped'],
+                'incomplete' => $remote['incomplete'],
+            ];
         }
 
         // Deduplicate findings by location + label
@@ -174,6 +182,7 @@ class WebsiteSecurityScannerService
             'critical_or_high_count' => $criticalOrHighCount,
             'warnings_count' => $warningsCount,
             'findings' => $findings,
+            'coverage' => $coverage,
         ];
 
         $website->update([
@@ -209,6 +218,11 @@ class WebsiteSecurityScannerService
             'findings' => $findings,
             'scanned_at' => $scannedAt->toIso8601String(),
             'email_notified' => $emailNotified,
+            'dirs_listed' => $coverage['dirs_listed'],
+            'files_seen' => $coverage['files_seen'],
+            'files_read' => $coverage['files_read'],
+            'files_skipped' => $coverage['files_skipped'],
+            'incomplete' => $coverage['incomplete'],
         ];
     }
 
@@ -328,173 +342,70 @@ class WebsiteSecurityScannerService
      *
      * @return array<int, array<string, mixed>>
      */
-    protected static function scanRemoteServerReadOnly(Website $website): array
+    /**
+     * Walks each of the website's server connections read-only, reading the code files it finds so the
+     * content signatures actually run against the live site.
+     *
+     * @return array{findings: array<int, array<string, mixed>>, dirs_listed: int, files_seen: int, files_read: int, files_skipped: int, incomplete: list<string>}
+     */
+    protected static function scanRemoteServerReadOnly(Website $website, ?ScanProgressReporter $progress = null): array
     {
-        $findings = [];
+        $result = [
+            'findings' => [],
+            'dirs_listed' => 0,
+            'files_seen' => 0,
+            'files_read' => 0,
+            'files_skipped' => 0,
+            'incomplete' => [],
+        ];
+
+        $scanner = app(LiveServerFileScanner::class);
 
         foreach ($website->serverConnections as $conn) {
             /** @var ServerConnection $conn */
             $creds = $conn->file_credentials ?? [];
+
             if (($creds['simulation_mode'] ?? false) === true) {
                 continue;
             }
 
-            $protocol = (string) ($conn->file_protocol?->value ?? $conn->file_protocol ?? '');
+            if (! in_array($conn->file_protocol, [FileProtocol::CPanelApi, FileProtocol::SshSftp], true)) {
+                $result['incomplete'][] = "The server [{$conn->name}] uses {$conn->file_protocol->value}, which this scan cannot read files over.";
 
-            try {
-                if ($protocol === FileProtocol::CPanelApi->value || $protocol === 'cpanel_api') {
-                    $findings = array_merge($findings, self::scanCPanelServerReadOnly($conn, $website));
-                } elseif ($protocol === FileProtocol::SshSftp->value || $protocol === 'ssh_sftp') {
-                    $findings = array_merge($findings, self::scanSftpServerReadOnly($conn, $website));
-                }
-            } catch (\Throwable) {
-                // Non-blocking if remote server is currently unreachable
-            }
-        }
-
-        return $findings;
-    }
-
-    /**
-     * 100% Read-Only cPanel Fileman inspection (checks root & upload directories).
-     *
-     * @return array<int, array<string, mixed>>
-     */
-    protected static function scanCPanelServerReadOnly(ServerConnection $conn, Website $website): array
-    {
-        $findings = [];
-        $client = CPanelClient::fromConnection($conn, 15);
-        $endpoint = WebsiteUptimeMonitorService::resolveServerEndpoint($conn, $website);
-        $rootPath = rtrim($endpoint['root_path'], '/');
-
-        $dirsToInspect = [
-            $rootPath,
-            "{$rootPath}/uploads",
-            "{$rootPath}/wp-content/uploads",
-            "{$rootPath}/storage/app/public",
-        ];
-
-        foreach ($dirsToInspect as $dirPath) {
-            try {
-                $entries = $client->listDirectory($dirPath);
-            } catch (\Throwable) {
                 continue;
             }
 
-            $isUploadDir = ($dirPath !== $rootPath);
+            $endpoint = WebsiteUptimeMonitorService::resolveServerEndpoint($conn, $website);
+            $rootPath = (string) ($endpoint['root_path'] ?: '/public_html');
 
-            foreach ($entries as $entry) {
-                if (($entry['type'] ?? '') !== 'file') {
-                    continue;
-                }
+            try {
+                $one = $scanner->scan($conn, $rootPath, $progress);
+            } catch (\Throwable $e) {
+                // A server that could not be reached is said so, rather than counting as nothing found.
+                $result['incomplete'][] = "The server [{$conn->name}] could not be scanned: ".$e->getMessage();
 
-                $name = (string) ($entry['name'] ?? '');
-                $nameLower = strtolower($name);
-                $fullRemotePath = "{$dirPath}/{$name}";
-
-                if (in_array($nameLower, self::KNOWN_WEBSHELL_FILENAMES, true)) {
-                    $findings[] = [
-                        'severity' => 'CRITICAL',
-                        'category' => 'PHP Web-Shell / Backdoor',
-                        'label' => "Known Web-Shell Filename Detected ({$name})",
-                        'location' => $fullRemotePath,
-                        'line' => 1,
-                        'evidence' => "File [{$fullRemotePath}] on server [{$conn->name}] matches a known web-shell filename.",
-                        'recommendation' => 'Read-Only Alert: Open cPanel File Manager and inspect this file manually.',
-                    ];
-                }
-
-                if ($isUploadDir && preg_match('/\.(php|phtml|php5|php7|phar|cgi|pl|sh)$/i', $nameLower)) {
-                    $findings[] = [
-                        'severity' => 'HIGH',
-                        'category' => 'Executable Script in Uploads Directory',
-                        'label' => "Executable Script [{$name}] Found in Uploads Directory",
-                        'location' => $fullRemotePath,
-                        'line' => 1,
-                        'evidence' => "Executable script [{$fullRemotePath}] found inside media/uploads folder.",
-                        'recommendation' => 'Read-Only Alert: Inspect this PHP script in your uploads directory via cPanel File Manager.',
-                    ];
-                }
-            }
-        }
-
-        return $findings;
-    }
-
-    /**
-     * 100% Read-Only SFTP directory inspection.
-     *
-     * @return array<int, array<string, mixed>>
-     */
-    protected static function scanSftpServerReadOnly(ServerConnection $conn, Website $website): array
-    {
-        $findings = [];
-        $creds = $conn->file_credentials ?? [];
-        $host = trim((string) ($creds['host'] ?? ''));
-        $port = (int) ($creds['port'] ?? 22);
-        $username = trim((string) ($creds['username'] ?? ''));
-        $rootPath = rtrim((string) ($creds['root_path'] ?? '/var/www/html'), '/');
-
-        if ($host === '' || WebsiteUptimeMonitorService::isReservedOrFakeHost($host)) {
-            return [];
-        }
-
-        $sftp = new SFTP($host, $port, 8);
-        $password = (string) ($creds['password'] ?? '');
-        if (! $sftp->login($username, $password)) {
-            return [];
-        }
-
-        $dirsToInspect = [
-            $rootPath,
-            "{$rootPath}/uploads",
-            "{$rootPath}/wp-content/uploads",
-            "{$rootPath}/public/uploads",
-        ];
-
-        foreach ($dirsToInspect as $dirPath) {
-            $rawList = @$sftp->rawlist($dirPath);
-            if (! is_array($rawList)) {
                 continue;
             }
 
-            $isUploadDir = ($dirPath !== $rootPath);
-
-            foreach ($rawList as $name => $stat) {
-                if ($name === '.' || $name === '..' || (($stat['type'] ?? 0) === NET_SFTP_TYPE_DIRECTORY)) {
-                    continue;
-                }
-
-                $nameLower = strtolower((string) $name);
-                $fullRemotePath = "{$dirPath}/{$name}";
-
-                if (in_array($nameLower, self::KNOWN_WEBSHELL_FILENAMES, true)) {
-                    $findings[] = [
-                        'severity' => 'CRITICAL',
-                        'category' => 'PHP Web-Shell / Backdoor',
-                        'label' => "Known Web-Shell Filename Detected ({$name})",
-                        'location' => $fullRemotePath,
-                        'line' => 1,
-                        'evidence' => "File [{$fullRemotePath}] on SFTP server [{$host}] matches a known web-shell filename.",
-                        'recommendation' => 'Read-Only Alert: Connect to your server via SSH/SFTP and inspect this file manually.',
-                    ];
-                }
-
-                if ($isUploadDir && preg_match('/\.(php|phtml|php5|php7|phar|cgi|pl|sh)$/i', $nameLower)) {
-                    $findings[] = [
-                        'severity' => 'HIGH',
-                        'category' => 'Executable Script in Uploads Directory',
-                        'label' => "Executable Script [{$name}] Found in Uploads Directory",
-                        'location' => $fullRemotePath,
-                        'line' => 1,
-                        'evidence' => "Executable script [{$fullRemotePath}] found inside uploads directory.",
-                        'recommendation' => 'Read-Only Alert: Review why an executable script is inside your uploads folder.',
-                    ];
-                }
-            }
+            $result['findings'] = array_merge($result['findings'], $one['findings']);
+            $result['dirs_listed'] += $one['dirs_listed'];
+            $result['files_seen'] += $one['files_seen'];
+            $result['files_read'] += $one['files_read'];
+            $result['files_skipped'] += $one['files_skipped'];
+            $result['incomplete'] = array_merge($result['incomplete'], $one['incomplete']);
         }
 
-        return $findings;
+        return $result;
+    }
+
+    /**
+     * The web-shell file names this scanner knows, for the live-server walker.
+     *
+     * @return list<string>
+     */
+    public static function knownWebShellFilenames(): array
+    {
+        return self::KNOWN_WEBSHELL_FILENAMES;
     }
 
     /**

@@ -1,0 +1,294 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Filament\App\Pages\SecurityScans;
+use App\Jobs\Security\ScanWebsiteForMalwareJob;
+use App\Models\User;
+use App\Models\Website;
+use App\Models\WebsiteScan;
+use App\Services\Security\LiveServerFileScanner;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Queue;
+use Tests\TestCase;
+
+/**
+ * The live-server scan used to list four fixed folders and compare file names only, so a web-shell hidden
+ * inside a file with an ordinary name, or sitting in any other folder, was never seen. It now walks the
+ * site and reads the code files, and says plainly what it could not reach.
+ */
+class LiveServerScanTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private const WEB_SHELL = '<?php @eval(base64_decode($_POST["c"])); ?>';
+
+    public function test_a_web_shell_hidden_in_a_file_with_an_ordinary_name_is_found(): void
+    {
+        $result = $this->scanTree([
+            '/site' => [['name' => 'index.php', 'type' => 'file', 'size' => 40]],
+        ], [
+            '/site/index.php' => self::WEB_SHELL,
+        ]);
+
+        $this->assertCount(1, $result['findings']);
+        $this->assertSame('CRITICAL', $result['findings'][0]['severity']);
+        $this->assertSame('/site/index.php', $result['findings'][0]['location']);
+        $this->assertSame('high', $result['findings'][0]['confidence']);
+    }
+
+    public function test_a_web_shell_deep_inside_the_site_is_found(): void
+    {
+        $result = $this->scanTree([
+            '/site' => [['name' => 'app', 'type' => 'dir']],
+            '/site/app' => [['name' => 'helpers', 'type' => 'dir']],
+            '/site/helpers' => [],
+            '/site/app/helpers' => [['name' => 'cache.php', 'type' => 'file', 'size' => 40]],
+        ], [
+            '/site/app/helpers/cache.php' => self::WEB_SHELL,
+        ]);
+
+        $this->assertCount(1, $result['findings']);
+        $this->assertSame('/site/app/helpers/cache.php', $result['findings'][0]['location']);
+    }
+
+    public function test_an_ordinary_site_is_reported_as_nothing_found(): void
+    {
+        $result = $this->scanTree([
+            '/site' => [
+                ['name' => 'index.php', 'type' => 'file', 'size' => 30],
+                ['name' => 'README.md', 'type' => 'file', 'size' => 10],
+            ],
+        ], [
+            '/site/index.php' => '<?php echo "hello"; ?>',
+        ]);
+
+        $this->assertSame([], $result['findings']);
+        $this->assertSame(1, $result['files_read'], 'Only the code file is worth reading.');
+        $this->assertSame(2, $result['files_seen']);
+    }
+
+    public function test_generated_and_vendored_folders_are_not_read(): void
+    {
+        $result = $this->scanTree([
+            '/site' => [
+                ['name' => 'vendor', 'type' => 'dir'],
+                ['name' => 'node_modules', 'type' => 'dir'],
+                ['name' => 'storage', 'type' => 'dir'],
+            ],
+            '/site/storage' => [['name' => 'framework', 'type' => 'dir']],
+            '/site/vendor' => [['name' => 'evil.php', 'type' => 'file', 'size' => 40]],
+            '/site/node_modules' => [['name' => 'evil.php', 'type' => 'file', 'size' => 40]],
+            '/site/storage/framework' => [['name' => 'evil.php', 'type' => 'file', 'size' => 40]],
+        ], [
+            '/site/vendor/evil.php' => self::WEB_SHELL,
+            '/site/node_modules/evil.php' => self::WEB_SHELL,
+            '/site/storage/framework/evil.php' => self::WEB_SHELL,
+        ]);
+
+        $this->assertSame(0, $result['files_read']);
+        $this->assertSame([], $result['findings']);
+    }
+
+    public function test_a_known_web_shell_name_is_flagged_even_when_it_cannot_be_read(): void
+    {
+        $result = $this->scanTree([
+            '/site' => [['name' => 'shell.php', 'type' => 'file', 'size' => 10]],
+        ], [
+            // Deliberately unreadable, so only the name rule can fire.
+        ]);
+
+        $labels = array_column($result['findings'], 'label');
+        $this->assertContains('Known Web-Shell Filename Detected (shell.php)', $labels);
+        $this->assertNotSame([], $result['incomplete'], 'A file it could not read must be reported, not ignored.');
+    }
+
+    public function test_an_executable_script_in_an_uploads_folder_is_flagged(): void
+    {
+        $result = $this->scanTree([
+            '/site' => [['name' => 'uploads', 'type' => 'dir']],
+            '/site/uploads' => [['name' => 'invoice.php', 'type' => 'file', 'size' => 20]],
+        ], [
+            '/site/uploads/invoice.php' => '<?php echo 1;',
+        ]);
+
+        $labels = array_column($result['findings'], 'label');
+        $this->assertContains('Executable Script [invoice.php] Found in an Uploads Folder', $labels);
+    }
+
+    public function test_a_folder_it_could_not_open_is_reported_rather_than_passed_over(): void
+    {
+        $listing = [
+            '/site' => [['name' => 'locked', 'type' => 'dir']],
+        ];
+
+        $result = (new LiveServerFileScanner)->scanWith(
+            function (string $dir) use ($listing): array {
+                if ($dir === '/site/locked') {
+                    throw new \RuntimeException('permission denied');
+                }
+
+                return $listing[$dir] ?? [];
+            },
+            fn (string $path): ?string => null,
+            '/site',
+        );
+
+        $this->assertStringContainsString('permission denied', implode(' ', $result['incomplete']));
+    }
+
+    public function test_a_file_too_large_to_read_is_reported(): void
+    {
+        $result = $this->scanTree([
+            '/site' => [['name' => 'huge.php', 'type' => 'file', 'size' => LiveServerFileScanner::MAX_FILE_BYTES + 1]],
+        ], []);
+
+        $this->assertSame(1, $result['files_skipped']);
+        $this->assertStringContainsString('larger than 1 MB', implode(' ', $result['incomplete']));
+    }
+
+    public function test_folders_too_deep_are_reported_once_and_not_repeated(): void
+    {
+        $listing = ['/site' => [['name' => 'a', 'type' => 'dir'], ['name' => 'b', 'type' => 'dir']]];
+        $path = '/site';
+
+        // Two branches, each deeper than the limit, so the same reason would otherwise be added twice.
+        foreach (['a', 'b'] as $branch) {
+            $path = '/site/'.$branch;
+            for ($depth = 0; $depth <= LiveServerFileScanner::MAX_DEPTH + 1; $depth++) {
+                $listing[$path] = [['name' => 'deeper', 'type' => 'dir']];
+                $path .= '/deeper';
+            }
+        }
+
+        $result = (new LiveServerFileScanner)->scanWith(
+            fn (string $dir): array => $listing[$dir] ?? [],
+            fn (string $file): ?string => null,
+            '/site',
+        );
+
+        $deepReasons = array_values(array_filter(
+            $result['incomplete'],
+            fn (string $reason): bool => str_contains($reason, 'deeper than'),
+        ));
+
+        $this->assertCount(1, $deepReasons, 'One sentence should cover every folder it applied to.');
+        $this->assertStringContainsString('folders deeper than', $deepReasons[0]);
+    }
+
+    // ---------------------------------------------------------------- the scan record and the page
+
+    public function test_pressing_scan_queues_the_work_and_records_it_as_waiting(): void
+    {
+        Queue::fake();
+        $website = Website::factory()->verified()->create();
+
+        $scan = WebsiteScan::create([
+            'workspace_id' => $website->workspace_id,
+            'website_id' => $website->id,
+            'trigger_type' => 'manual',
+            'status' => WebsiteScan::STATUS_QUEUED,
+        ]);
+        ScanWebsiteForMalwareJob::dispatch($website->id, true, $scan->id);
+
+        Queue::assertPushed(ScanWebsiteForMalwareJob::class, fn (ScanWebsiteForMalwareJob $job): bool => $job->scanId === $scan->id);
+        $this->assertTrue($scan->isInProgress());
+        $this->assertNull($scan->percent(), 'No figure is shown before the work has been counted.');
+    }
+
+    public function test_the_progress_page_shows_a_running_scan_with_its_stage_and_percentage(): void
+    {
+        $website = Website::factory()->verified()->create();
+        $user = User::factory()->create();
+        $website->workspace->members()->attach($user->id, ['role' => 'owner']);
+
+        WebsiteScan::create([
+            'workspace_id' => $website->workspace_id,
+            'website_id' => $website->id,
+            'trigger_type' => 'manual',
+            'status' => WebsiteScan::STATUS_RUNNING,
+            'stage' => 'Reading the code files it found',
+            'progress_done' => 40,
+            'progress_total' => 100,
+            'dirs_listed' => 12,
+            'started_at' => now(),
+        ]);
+
+        $this->actingAs($user)
+            ->get(SecurityScans::getUrl(tenant: $website->workspace))
+            ->assertOk()
+            ->assertSee('Scanning now')
+            ->assertSee($website->domain)
+            ->assertSee('Reading the code files it found')
+            ->assertSee('40%')
+            ->assertSee('wire:poll.3s', false);
+    }
+
+    public function test_the_page_lists_what_a_finished_scan_found_and_what_it_missed(): void
+    {
+        $website = Website::factory()->verified()->create();
+        $user = User::factory()->create();
+        $website->workspace->members()->attach($user->id, ['role' => 'owner']);
+
+        WebsiteScan::create([
+            'workspace_id' => $website->workspace_id,
+            'website_id' => $website->id,
+            'trigger_type' => 'manual',
+            'status' => WebsiteScan::STATUS_COMPLETED_WITH_WARNINGS,
+            'critical_count' => 1,
+            'files_read' => 379,
+            'files_seen' => 7928,
+            'dirs_listed' => 176,
+            'findings' => [[
+                'severity' => 'CRITICAL',
+                'label' => 'Obfuscated eval(base64_decode) Payload',
+                'location' => '/home/site/public_html/kaji.php',
+                'line' => 16,
+            ]],
+            'incomplete_reasons' => ['3 folders deeper than 6 levels were not opened.'],
+            'started_at' => now()->subMinutes(4),
+            'completed_at' => now(),
+            'duration_seconds' => 253,
+        ]);
+
+        $this->actingAs($user)
+            ->get(SecurityScans::getUrl(tenant: $website->workspace))
+            ->assertOk()
+            ->assertSee('1 high-risk file found')
+            ->assertSee('/home/site/public_html/kaji.php')
+            ->assertSee('line 16')
+            ->assertSee('This scan could not look at everything')
+            ->assertSee('3 folders deeper than 6 levels were not opened.')
+            ->assertSee('379');
+    }
+
+    public function test_a_scan_that_could_not_look_everywhere_does_not_pass_as_complete(): void
+    {
+        $scan = new WebsiteScan(['status' => WebsiteScan::STATUS_COMPLETED_WITH_WARNINGS, 'critical_count' => 0, 'warnings_count' => 0]);
+
+        $this->assertSame('Finished, with gaps', $scan->statusLabel());
+        $this->assertSame('warning', $scan->statusColor());
+    }
+
+    /**
+     * Runs the real walk over an in-memory server, so the traversal is exercised without a server.
+     *
+     * @param  array<string, array<int, array{name: string, type: string, size?: int}>>  $listing
+     * @param  array<string, string>  $files
+     * @return array{findings: array<int, array<string, mixed>>, dirs_listed: int, files_seen: int, files_read: int, files_skipped: int, incomplete: list<string>}
+     */
+    private function scanTree(array $listing, array $files): array
+    {
+        return (new LiveServerFileScanner)->scanWith(
+            fn (string $dir): array => $listing[$dir] ?? [],
+            function (string $path) use ($files): ?string {
+                if (! array_key_exists($path, $files)) {
+                    throw new \RuntimeException('the server would not send this file');
+                }
+
+                return $files[$path];
+            },
+            '/site',
+        );
+    }
+}
